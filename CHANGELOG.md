@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
 ### Added
 
 - `SiYuanApiError.data` exposes a rejection envelope's `data`
