@@ -28,7 +28,7 @@ export class SiYuanApiError extends SiYuanKernelError {
 	readonly code?: number | undefined;
 	/** Envelope `msg`, or the client's own text when a guarded unwrap failed (the kernel sends no `msg` there); undefined when the body carried no parseable envelope. */
 	readonly msg?: string | undefined;
-	/** Envelope `data` from a rejecting envelope (e.g. kernel `reason`/`closeTimeout` payloads); undefined when the body carried no parseable envelope or when a guarded unwrap failed. */
+	/** Envelope `data` verbatim from a rejecting envelope (including `null`; e.g. kernel `reason`/`closeTimeout` payloads); undefined when the body carried no parseable envelope or when a guarded unwrap failed. */
 	readonly data?: unknown;
 
 	constructor(status: number, code?: number, msg?: string, data?: unknown) {
@@ -85,7 +85,7 @@ export class SiYuanTimeoutError extends SiYuanKernelError {
 	}
 }
 
-/** fetch itself rejected (DNS, connection refused, …), after the retry budget was exhausted. */
+/** Transport failure: `fetch` rejected (DNS, connection refused, …) or the response body stream broke mid-read, after the retry budget was exhausted. */
 export class SiYuanNetworkError extends SiYuanKernelError {
 	constructor(options?: ErrorOptions) {
 		super("SiYuan kernel unreachable", options);

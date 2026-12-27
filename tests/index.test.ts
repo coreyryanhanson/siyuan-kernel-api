@@ -1,10 +1,42 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { SiYuanKernelClient as ClientClass } from "../client.js";
+import * as api from "../index.js";
+import type * as ApiTypes from "../index.js";
 import { SiYuanKernelClient } from "../index.js";
 
 describe("SiYuanKernelClient constructor", () => {
 	it("index.ts re-exports the client class unchanged", () => {
 		expect(SiYuanKernelClient).toBe(ClientClass);
+	});
+
+	it("index.ts pins the runtime and type export surface", () => {
+		expect(Object.keys(api).sort()).toEqual(
+			[
+				"SiYuanApiError",
+				"SiYuanAuthError",
+				"SiYuanKernelClient",
+				"SiYuanKernelError",
+				"SiYuanNetworkError",
+				"SiYuanRateLimitError",
+				"SiYuanTimeoutError",
+			].sort(),
+		);
+		expectTypeOf<
+			[
+				ApiTypes.BlockTransaction,
+				ApiTypes.ChildBlock,
+				ApiTypes.EncryptedBoxStatus,
+				ApiTypes.EncryptedNotebookStatus,
+				ApiTypes.ExportMarkdownResult,
+				ApiTypes.NotebookInfo,
+				ApiTypes.NotebookList,
+				ApiTypes.SearchBlock,
+				ApiTypes.SearchResult,
+				ApiTypes.Transaction,
+				ApiTypes.TransactionOperation,
+				ApiTypes.SiYuanKernelClientOptions,
+			]
+		>().not.toBeNever();
 	});
 
 	it.each([

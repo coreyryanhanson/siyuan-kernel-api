@@ -1,6 +1,6 @@
 /**
  * Exported surface types for SiYuanKernelClient.
- * Breadth policy: type only the fields the extension consumes and pass unknown
+ * Breadth policy: type only the fields consumers use and pass unknown
  * fields through via a `Record<string, unknown>` intersection — no full Go
  * model transcription. Widen when a consumer needs more, not before. Exception:
  * fields the kernel provably always sets on every endpoint a type serves may
@@ -112,8 +112,8 @@ export type ExportMarkdownResult = {
  * `data` of the single-op block-write endpoints
  * (insert/append/update/delete) — a narrower echo than `transact()`'s,
  * which returns the kernel's full `Transaction`. The kernel sets
- * `ret.Data` there and returns `null` for `moveBlock`. Extracting
- * `data[0].doOperations[0].id` stays in the extension.
+ * `ret.Data` there and returns `null` for `moveBlock`. Callers extract
+ * `data[0].doOperations[0].id` themselves.
  */
 export type BlockTransaction = {
 	doOperations: ({ id: string } & Record<string, unknown>)[];

@@ -4,16 +4,24 @@
 
 ### Added
 
-- `SiYuanApiError.data` exposes a rejection envelope's `data` (e.g.
-  `createDocWithMd`'s `reason`, `renameDocByID`'s `closeTimeout`).
+- `SiYuanApiError.data` exposes a rejection envelope's `data`
+  (`createDocWithMd`'s `reason`, `renameDocByID`'s `closeTimeout`).
 
 ### Changed
 
-- Non-2xx responses carrying a rejection envelope now surface as
-  `SiYuanApiError` with its `code`/`msg`/`data` instead of status only. Retry
-  policy is unchanged. On kernel 3.9.1, `listInvalidBlockRefs({ page })` past
-  the last page surfaces the kernel's HTTP 500 panic-recovery envelope
-  (`code: -1`) this way.
+- Non-2xx rejection envelopes surface as `SiYuanApiError` with the kernel's
+  `code`/`msg`/`data` instead of status only; retry policy is unchanged.
+- `transact()`'s monotonic `reqId` is shared across all client instances in a
+  process, preventing same-millisecond ties.
+- `fullTextSearch()`, `createDocWithMarkdown()`, and `listInvalidBlockRefs()`
+  forward only their documented fields.
+
+### Fixed
+
+- A response body stream that breaks mid-transfer follows the transport error
+  policy: reads retry once then throw `SiYuanNetworkError` with the `cause`;
+  writes throw `SiYuanNetworkError` without retrying. Malformed JSON from a
+  complete body remains `SiYuanApiError`.
 
 ## [0.6.0] - 2026-10-21
 

@@ -145,7 +145,6 @@ vite.config.ts.timestamp-*
 # Vitest cache
 .vitest/
 
-/.husky/_
-
 # Pi cache files
 .pi
+.husky/_

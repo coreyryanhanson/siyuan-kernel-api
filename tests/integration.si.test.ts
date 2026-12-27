@@ -10,13 +10,11 @@
  *
  * Execution order is load-bearing and equals this file's declaration order;
  * each `it()` documents the behavior it pins. The suite opts out of
- * concurrency (`concurrent: false`, this vitest's explicit knob) — a
- * concurrent run would re-arm the throttle mid-suite. The auth smoke matrix
- * is kernel-dependent but touches no fixtures, so the search shape pin runs
- * first among asserted cases, and the auth-throttle pin runs last because it
- * arms the IP lockout. Future fixtures and cases go above the throttle pin
- * only when they must run before the lockout arms; everything after it runs
- * under the armed lock.
+ * concurrency (`concurrent: false`); the auth smoke matrix is kernel-dependent
+ * but touches no fixtures, so the search shape pin runs first among asserted
+ * cases, and the auth-throttle pin runs last because it arms the IP lockout.
+ * Future fixtures and cases go above the throttle pin only when they must run
+ * before the lockout arms; everything after it runs under the armed lock.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -27,6 +25,7 @@ import {
 	SiYuanRateLimitError,
 } from "../errors.js";
 import type { SearchResult } from "../types.js";
+import { expectRejects } from "./helpers.js";
 import {
 	BASE_URL,
 	EXPECTED_VERSION,
@@ -43,11 +42,11 @@ const CONFIGURED = BASE_URL !== "" && TOKEN !== "" && ENABLED;
 /** Throttle pin locks the host IP out for ~4 min — opt-in within the suite. */
 const THROTTLE_ENABLED = process.env.SIYUAN_INTEGRATION_THROTTLE === "1";
 /**
- * Stage B round-trip unlocks and locks real encrypted boxes — the master
+ * Encrypted round-trip unlocks and locks real encrypted boxes — the master
  * password is a host-side secret, so the pin is opt-in like the throttle.
  */
 const MASTER_PASSWORD = process.env.SIYUAN_MASTER_PASSWORD ?? "";
-const STAGE_B_ENABLED = ENABLED && MASTER_PASSWORD !== "";
+const ENCRYPTED_ROUNDTRIP_ENABLED = ENABLED && MASTER_PASSWORD !== "";
 
 /**
  * Throttle lockout math: locked requests recompute the lock deadline from
@@ -130,7 +129,7 @@ describe.skipIf(!CONFIGURED)(
 		// Created and removed by the lifecycle case itself; still listed in
 		// teardown so a mid-case failure leaks only as a recoverable stray.
 		let lifecycleBox = "";
-		// Same for the stage-B encrypted fixture. A mid-case failure after the
+		// Same for the encrypted fixture. A mid-case failure after the
 		// create leaves it in whatever lock state the case had reached.
 		let encryptedBox = "";
 
@@ -306,20 +305,20 @@ describe.skipIf(!CONFIGURED)(
 				// with code -1 (SiYuanApiError) rather than null data.
 				const children = await client.getChildBlocks(opId);
 				expect(children).toEqual([]);
-				const missingErr = await client
-					.getChildBlocks("99999999999999-zzzzzzz")
-					.catch((e: unknown) => e);
-				expect(missingErr).toBeInstanceOf(SiYuanApiError);
+				await expectRejects(
+					client.getChildBlocks("99999999999999-zzzzzzz"),
+					SiYuanApiError,
+				);
 
 				// Pin getHPathByID: any block id (here the appended paragraph)
 				// resolves to its containing doc's hpath, which excludes the
 				// notebook name, and an unknown id rejects with the same code -1
 				// envelope.
 				await expect(client.getHPathByID(opId)).resolves.toBe("/seed");
-				const hpathErr = await client
-					.getHPathByID("99999999999999-zzzzzzz")
-					.catch((e: unknown) => e);
-				expect(hpathErr).toBeInstanceOf(SiYuanApiError);
+				await expectRejects(
+					client.getHPathByID("99999999999999-zzzzzzz"),
+					SiYuanApiError,
+				);
 			},
 		);
 
@@ -381,28 +380,24 @@ describe.skipIf(!CONFIGURED)(
 				// Box-doc delegation is feature-gated: read the envelope-level
 				// `boxDocEnabled` flag off the typed listNotebooks envelope. With
 				// the flag off (the expected live state) the box-doc id is
-				// unresolvable and hits failure path 2; with it on, the same call
-				// would succeed and RENAME the notebook — a destructive side
-				// effect — so the pin is skipped instead.
+				// unresolvable and hits the unknown-id failure path; with it on,
+				// the same call would succeed and RENAME the notebook — a
+				// destructive side effect — so the pin is skipped instead.
 				const { boxDocEnabled } = await client.listNotebooks();
 				if (boxDocEnabled) {
-					console.warn("box-doc enabled — skipping failure-path-2 pin");
+					console.warn("box-doc enabled — skipping unknown-id pin");
 					// The box-doc feature's virtual doc answers getHPathByID
 					// with the root hpath.
 					await expect(client.getHPathByID(fixtureABox)).resolves.toBe("/");
 					return;
 				}
-				// Single live call: capture the rejection once, assert the typed
-				// error, its envelope code, and the structured closeTimeout data.
-				const failure = await client.renameDocByID(fixtureABox, renamed).then(
-					() => null,
-					(err: unknown) => err,
+				// Single live call: assert the typed error, its envelope code,
+				// and the structured closeTimeout data.
+				await expectRejects(
+					client.renameDocByID(fixtureABox, renamed),
+					SiYuanApiError,
+					{ code: -1, data: { closeTimeout: 7000 } },
 				);
-				expect(failure).toBeInstanceOf(SiYuanApiError);
-				expect((failure as SiYuanApiError).code).toBe(-1);
-				expect((failure as SiYuanApiError).data).toEqual({
-					closeTimeout: 7000,
-				});
 			},
 		);
 
@@ -455,12 +450,11 @@ describe.skipIf(!CONFIGURED)(
 				// (start > len) and recovery answers HTTP 500 with a code -1
 				// envelope — the client retries the read once, then preserves
 				// the envelope fields on the final failure.
-				const farPageError = await client
-					.listInvalidBlockRefs({ page: 9999 })
-					.catch((err: unknown) => err);
-				expect(farPageError).toBeInstanceOf(SiYuanApiError);
-				expect((farPageError as SiYuanApiError).status).toBe(500);
-				expect((farPageError as SiYuanApiError).code).toBe(-1);
+				await expectRejects(
+					client.listInvalidBlockRefs({ page: 9999 }),
+					SiYuanApiError,
+					{ status: 500, code: -1 },
+				);
 
 				// Clear: removing the referencing doc removes the refs entirely;
 				// the planted marker must drop off the list.
@@ -479,7 +473,7 @@ describe.skipIf(!CONFIGURED)(
 			// guard reads — so the pin survives encryption being enabled
 			// later. The per-box loop only executes when the workspace
 			// already carries encrypted boxes; on a boxless one the row
-			// shape is pinned by the stage-B round-trip instead. The kernel
+			// shape is pinned by the encrypted round-trip instead. The kernel
 			// provably always sets every field, but the passthrough fields
 			// (migrationPending/migrationBoxes/
 			// hasHistoryDependency) are deliberately not asserted here.
@@ -512,51 +506,44 @@ describe.skipIf(!CONFIGURED)(
 				// On an enabled workspace the same call would create a real
 				// notebook; the client-side behavior (body shape, code:-1
 				// surfacing as SiYuanApiError) is pinned by unit tests, so
-				// 310 is kernel deployment state, not client logic.
+				// this rejection is kernel deployment state, not client logic.
 				ctx.skip();
 				return;
 			}
-			const failure = await client
-				.createEncryptedNotebook(`pi-kb-enc-${ts}`, "x")
-				.then(
-					() => null,
-					(err: unknown) => err,
-				);
-			expect(failure).toBeInstanceOf(SiYuanApiError);
-			expect((failure as SiYuanApiError).code).toBe(-1);
+			await expectRejects(
+				client.createEncryptedNotebook(`pi-kb-enc-${ts}`, "x"),
+				SiYuanApiError,
+				{ code: -1 },
+			);
 		});
 
-		it("unlockAndOpenNotebook: well-formed unknown id rejects before any state change", async () => {
+		it("unlockAndOpenNotebook: well-formed unknown id rejects with code -1", async () => {
 			// The id matches the kernel's node-ID pattern (14 digits + 7
-			// lowercase alphanumerics) but exists nowhere: Language(319)
-			// fires before any crypto or state change — lsNotebooks is
-			// byte-identical before/after. A
-			// malformed id would fail earlier with "invalid ID argument"
-			// instead, and a real encrypted-box id would fail later with
-			// 311/316 — both are different pins.
-			const failure = await client
-				.unlockAndOpenNotebook("20240101000000-zzzzzzz", "x")
-				.then(
-					() => null,
-					(err: unknown) => err,
-				);
-			expect(failure).toBeInstanceOf(SiYuanApiError);
-			expect((failure as SiYuanApiError).code).toBe(-1);
+			// lowercase alphanumerics) but exists nowhere: this pins the
+			// unknown-id rejection path. A malformed id would fail earlier with
+			// a different error, and a real encrypted-box id would fail later
+			// with a different pin.
+			await expectRejects(
+				client.unlockAndOpenNotebook("20240101000000-zzzzzzz", "x"),
+				SiYuanApiError,
+				{ code: -1 },
+			);
 		});
 
-		it.skipIf(!STAGE_B_ENABLED)(
+		it.skipIf(!ENCRYPTED_ROUNDTRIP_ENABLED)(
 			"encrypted lifecycle: create/close/unlock round-trip (self-cleaning)",
 			// Argon2id KEK derivation costs ~1 s per unlock call.
 			{ timeout: 60_000 },
 			async (ctx) => {
-				// Stage B needs an encryption-enabled workspace — the master
-				// password alone is not enough; enabling is a host deployment
-				// action. On an off workspace the round-trip would only hit the
-				// 310 rejection already pinned in stage A, so skip.
+				// The encrypted round-trip needs an encryption-enabled workspace
+				// — the master password alone is not enough; enabling is a host
+				// deployment action. On an off workspace the round-trip would
+				// only hit the encryption-disabled rejection already pinned
+				// above, so skip.
 				const status = await client.getEncryptedNotebookStatus();
 				if (!status.enabled) {
 					console.warn(
-						"workspace encryption disabled — skipping stage-B round-trip",
+						"workspace encryption disabled — skipping encrypted round-trip",
 					);
 					ctx.skip();
 					return;
@@ -577,8 +564,7 @@ describe.skipIf(!CONFIGURED)(
 				expect(created.name).toBe(name);
 				encryptedBox = created.id;
 
-				// closeNotebook on an encrypted box locks it — the same locked
-				// state the kernel's lock-notebook route reaches.
+				// On an encrypted box, closeNotebook locks it.
 				await expect(client.closeNotebook(created.id)).resolves.toBeNull();
 
 				// Locked box, status row: locked, name empty — the kernel fills
@@ -592,14 +578,11 @@ describe.skipIf(!CONFIGURED)(
 				// Wrong password on a LOCKED box is rejected (code-only — never
 				// the localized msg). Only meaningful locked: an already-unlocked
 				// box never re-verifies the password.
-				const wrong = await client
-					.unlockAndOpenNotebook(created.id, `wrong-${ts}`)
-					.then(
-						() => null,
-						(err: unknown) => err,
-					);
-				expect(wrong).toBeInstanceOf(SiYuanApiError);
-				expect((wrong as SiYuanApiError).code).toBe(-1);
+				await expectRejects(
+					client.unlockAndOpenNotebook(created.id, `wrong-${ts}`),
+					SiYuanApiError,
+					{ code: -1 },
+				);
 
 				// Correct password unlocks and mounts the box again; the status
 				// row now reports unlocked with the box's name filled in.
@@ -617,14 +600,11 @@ describe.skipIf(!CONFIGURED)(
 				// While an encrypted box exists: the plain-notebook rejection.
 				// fixtureABox is a real plain notebook, live at this point in the
 				// ordered suite.
-				const plain = await client
-					.unlockAndOpenNotebook(fixtureABox, MASTER_PASSWORD)
-					.then(
-						() => null,
-						(err: unknown) => err,
-					);
-				expect(plain).toBeInstanceOf(SiYuanApiError);
-				expect((plain as SiYuanApiError).code).toBe(-1);
+				await expectRejects(
+					client.unlockAndOpenNotebook(fixtureABox, MASTER_PASSWORD),
+					SiYuanApiError,
+					{ code: -1 },
+				);
 
 				// Teardown through the shipped method: removeNotebook works on
 				// encrypted boxes in either lock state.
@@ -664,30 +644,27 @@ describe.skipIf(!CONFIGURED)(
 				// 7th bogus call: the distinct 429. If a kernel version behaves
 				// differently, record reality — the pass criterion is the
 				// post-6th-failure 429, not the literal ordinal.
-				const seventh = await bogus.listNotebooks().then(
-					() => null,
-					(err: unknown) => err,
+				const seventh = await expectRejects(
+					bogus.listNotebooks(),
+					SiYuanRateLimitError,
 				);
-				expect(seventh).toBeInstanceOf(SiYuanRateLimitError);
-				expect(
-					(seventh as SiYuanRateLimitError).retryAfterSeconds,
-				).toBeDefined();
+				expect(seventh.retryAfterSeconds).toBeDefined();
 
 				// 8th, correctly-authenticated call: 429 (shared per-IP lock) that
 				// *extends* the lock — FailCount 8 → 240 s. Guarded endpoint, same
 				// reason as the bogus legs.
-				const eighth = await client.listNotebooks().then(
-					() => null,
-					(err: unknown) => err,
+				const eighth = await expectRejects(
+					client.listNotebooks(),
+					SiYuanRateLimitError,
 				);
-				expect(eighth).toBeInstanceOf(SiYuanRateLimitError);
-				const eighthRetryAfter =
-					(eighth as SiYuanRateLimitError).retryAfterSeconds ?? 0;
+				const eighthRetryAfter = eighth.retryAfterSeconds ?? 0;
 
-				// Passive wait ≥ the served lock with ZERO kernel calls — any
-				// request during the lock re-enters AuthThrottleFail and pushes
-				// the lock out, so a poll loop cannot terminate. Trust the 8th
-				// call's Retry-After over the computed 240 s.
+				// Passive wait ≥ the last lock extension with ZERO kernel calls —
+				// any request during the lock re-enters AuthThrottleFail and
+				// pushes the lock out, so a poll loop cannot terminate. The 240 s
+				// floor covers the 8th call's own extension; its served
+				// Retry-After was computed before that extension and is only a
+				// lower bound.
 				const waitMs =
 					Math.max(THROTTLE_LOCK_MS, eighthRetryAfter * 1000) + SLEEP_MARGIN_MS;
 				await sleep(waitMs);

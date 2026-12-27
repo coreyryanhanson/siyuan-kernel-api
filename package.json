@@ -3,6 +3,7 @@
 	"version": "0.6.0",
 	"description": "Typed client for the SiYuan kernel HTTP API. Zero runtime dependencies.",
 	"type": "module",
+	"sideEffects": false,
 	"main": "./index.ts",
 	"types": "./index.ts",
 	"exports": {
@@ -15,19 +16,25 @@
 		"index.ts",
 		"client.ts",
 		"errors.ts",
-		"types.ts"
+		"types.ts",
+		"CHANGELOG.md"
 	],
 	"scripts": {
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
-		"prepublishOnly": "npm test && npx tsc --noEmit && node scripts/check-pack.mjs",
-		"release:patch": "node scripts/release.mjs patch",
-		"release:minor": "node scripts/release.mjs minor",
-		"release:major": "node scripts/release.mjs major",
+		"test:ci": "vitest run && node scripts/check-pack.mjs",
+		"prepublishOnly": "npm run test:ci && npx tsc --noEmit",
+		"release:patch": "node-repo-tooling release . patch",
+		"release:minor": "node-repo-tooling release . minor",
+		"release:major": "node-repo-tooling release . major",
 		"lint": "oxlint --deny-warnings",
 		"fmt": "oxfmt",
 		"fmt:check": "oxfmt --check",
-		"prepare": "husky"
+		"prepare": "husky",
+		"lint:md": "prettier --check \"**/*.md\" && markdownlint-cli2",
+		"lint:json": "prettier --check \"**/*.{json,jsonc,yml,yaml}\"",
+		"fmt:md": "prettier --write \"**/*.md\"",
+		"fmt:json": "prettier --write \"**/*.{json,jsonc,yml,yaml}\""
 	},
 	"engines": {
 		"node": ">=20"
@@ -41,16 +48,26 @@
 	"devDependencies": {
 		"@types/node": "22.20.2",
 		"husky": "9.1.7",
-		"lint-staged": "17.5.1",
-		"oxfmt": "0.66.0",
-		"oxlint": "1.81.0",
-		"typescript": "^7.0.2",
-		"vitest": "^5.0.0"
+		"lint-staged": "17.7.0",
+		"markdownlint-cli2": "0.24.2",
+		"node-repo-tooling": "github:coreyryanhanson/node-repo-tooling#v0.1.1",
+		"oxfmt": "0.82.0",
+		"oxlint": "1.97.0",
+		"prettier": "3.10.2",
+		"typescript": "7.0.2",
+		"vitest": "5.1.2"
 	},
 	"lint-staged": {
-		"*.ts": [
+		"*.{ts,mts,cts,js,mjs,cjs}": [
 			"oxfmt",
 			"oxlint --fix --deny-warnings"
+		],
+		"**/*.json": [
+			"prettier --write"
+		],
+		"**/*.md": [
+			"prettier --write",
+			"markdownlint-cli2 --no-globs"
 		]
 	}
 }

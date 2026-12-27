@@ -19,6 +19,12 @@ import type {
 /** Hard per-attempt timeout; a read that exhausts its single retry worst-cases at ~60s wall clock. */
 const TIMEOUT_MS = 30_000;
 
+/**
+ * Monotonic stamp backing transact()'s reqId; module-scoped so multiple
+ * clients in one process cannot stamp ties.
+ */
+let lastReqId = 0;
+
 export interface SiYuanKernelClientOptions {
 	/** Injection seam for unit tests; defaults to globalThis.fetch. */
 	fetch?: typeof fetch;
@@ -42,19 +48,26 @@ function isTimeoutError(err: unknown): boolean {
 	return err instanceof Error && err.name === "TimeoutError";
 }
 
+function transportError(err: unknown): SiYuanTimeoutError | SiYuanNetworkError {
+	if (isTimeoutError(err)) {
+		return new SiYuanTimeoutError(TIMEOUT_MS);
+	}
+	return new SiYuanNetworkError(
+		err instanceof Error ? { cause: err } : undefined,
+	);
+}
+
 /**
  * Typed client for the SiYuan kernel HTTP API.
  * Zero runtime dependencies — native fetch only.
  * URL + token are injected by the caller; nothing is hardcoded here.
- * No version constant and no write gate live in this package (extension-owned).
+ * No version constant and no write gate live in this package.
  */
 export class SiYuanKernelClient {
 	/** Kernel origin without trailing slash, e.g. "http://127.0.0.1:6806". */
 	readonly baseUrl: string;
 	readonly token: string;
 	private readonly doFetch: typeof fetch;
-	/** Monotonic stamp backing transact()'s reqId; see that method's comment. */
-	private lastReqId = 0;
 
 	constructor(
 		baseUrl: string,
@@ -81,7 +94,7 @@ export class SiYuanKernelClient {
 
 	/** `/api/system/version` — the raw version string. No gate, no pinned constant. */
 	async getVersion(): Promise<string> {
-		return this.request<string>("/api/system/version", {}, { retryable: true });
+		return this.read<string>("/api/system/version", {});
 	}
 
 	// Shared write-route note (applies to every write method below, and to the
@@ -137,10 +150,9 @@ export class SiYuanKernelClient {
 	 * that is not mounted/unlocked.
 	 */
 	async getEncryptedNotebookStatus(): Promise<EncryptedNotebookStatus> {
-		return this.request<EncryptedNotebookStatus>(
+		return this.read<EncryptedNotebookStatus>(
 			"/api/notebook/getEncryptedNotebookStatus",
 			{},
-			{ retryable: true },
 		);
 	}
 
@@ -149,18 +161,15 @@ export class SiYuanKernelClient {
 	 * endpoint's real body field). Synchronous: the kernel deletes the
 	 * directory and cleans indexes before responding.
 	 *
-	 * An empty-string id is rejected with `code: -1` ("Field [notebook] must
-	 * not be empty") before the malformed-ID check. A well-formed but unknown
-	 * id is a silent success (`code: 0` / `data: null`) — the kernel gives no
-	 * signal to distinguish it from an existing notebook, and neither does
-	 * this method.
+	 * An empty or malformed id fails with `code: -1`. A well-formed but
+	 * unknown id is a silent success (`code: 0` / `data: null`) — the kernel
+	 * gives no signal to distinguish it from an existing notebook, and
+	 * neither does this method.
 	 */
 	async removeNotebook(id: string): Promise<null> {
-		return this.request<null>(
-			"/api/notebook/removeNotebook",
-			{ notebook: id },
-			{ retryable: false },
-		);
+		return this.write<null>("/api/notebook/removeNotebook", {
+			notebook: id,
+		});
 	}
 
 	/**
@@ -168,16 +177,14 @@ export class SiYuanKernelClient {
 	 * `name`. An empty or whitespace-only name is silently substituted with
 	 * the kernel's default "untitled" name (same as createNotebook).
 	 *
-	 * An empty-string id is rejected with `code: -1` before the malformed-ID
-	 * check (same as removeNotebook). Locked encrypted boxes fail with a
-	 * `code: -1` lease error (kernel `Language(314)`).
+	 * An empty or malformed id fails with `code: -1`. Locked encrypted boxes
+	 * fail with a `code: -1` lease error.
 	 */
 	async renameNotebook(id: string, name: string): Promise<null> {
-		return this.request<null>(
-			"/api/notebook/renameNotebook",
-			{ notebook: id, name },
-			{ retryable: false },
-		);
+		return this.write<null>("/api/notebook/renameNotebook", {
+			notebook: id,
+			name,
+		});
 	}
 
 	/**
@@ -186,34 +193,27 @@ export class SiYuanKernelClient {
 	 * path for doc writes that would otherwise fail with `ErrBoxClosed`.
 	 * Synchronous: the kernel completes the mount before responding.
 	 *
-	 * An empty-string id is rejected with `code: -1` ("Field [notebook] must
-	 * not be empty") before the malformed-ID check. Locked encrypted boxes
-	 * fail with a `code: -1` lease error (kernel `Language(314)`); the
-	 * recovery path is unlockAndOpenNotebook.
+	 * An empty or malformed id fails with `code: -1`. Locked encrypted boxes
+	 * fail with a `code: -1` lease error; the recovery path is
+	 * unlockAndOpenNotebook.
 	 */
 	async openNotebook(id: string): Promise<null> {
-		return this.request<null>(
-			"/api/notebook/openNotebook",
-			{ notebook: id },
-			{ retryable: false },
-		);
+		return this.write<null>("/api/notebook/openNotebook", {
+			notebook: id,
+		});
 	}
 
 	/**
 	 * `/api/notebook/closeNotebook` — posts as `notebook` (the endpoint's
-	 * real body field). Unmount cannot fail; the only failure path is a
-	 * malformed id (`code: -1`) — unlike its siblings, the handler does not
-	 * reject an empty string first, it goes straight to the malformed-ID
-	 * check. On an encrypted notebook it also locks the box — the cached key
-	 * is cleared and the encrypted db closed, so a later openNotebook fails
-	 * with the lease error until unlockAndOpenNotebook.
+	 * real body field). The only failure path is an empty or malformed id
+	 * (`code: -1`). On an encrypted notebook it also locks the box — the
+	 * cached key is cleared and the encrypted db closed, so a later
+	 * openNotebook fails with the lease error until unlockAndOpenNotebook.
 	 */
 	async closeNotebook(id: string): Promise<null> {
-		return this.request<null>(
-			"/api/notebook/closeNotebook",
-			{ notebook: id },
-			{ retryable: false },
-		);
+		return this.write<null>("/api/notebook/closeNotebook", {
+			notebook: id,
+		});
 	}
 
 	/**
@@ -229,11 +229,10 @@ export class SiYuanKernelClient {
 	 * unlock-then-work flow can hit a mid-flow auto-lock.
 	 */
 	async unlockAndOpenNotebook(id: string, password: string): Promise<null> {
-		return this.request<null>(
-			"/api/notebook/unlockAndOpenNotebook",
-			{ notebook: id, password },
-			{ retryable: false },
-		);
+		return this.write<null>("/api/notebook/unlockAndOpenNotebook", {
+			notebook: id,
+			password,
+		});
 	}
 
 	/**
@@ -244,11 +243,7 @@ export class SiYuanKernelClient {
 	 * never a raw `TypeError` (same as createNotebook).
 	 */
 	async listNotebooks(): Promise<NotebookList> {
-		const data = await this.request<NotebookList>(
-			"/api/notebook/lsNotebooks",
-			{},
-			{ retryable: true },
-		);
+		const data = await this.read<NotebookList>("/api/notebook/lsNotebooks", {});
 		if (data?.notebooks == null) {
 			throw new SiYuanApiError(
 				200,
@@ -269,10 +264,9 @@ export class SiYuanKernelClient {
 	 * can never surface as `null` against the non-nullable signature.
 	 */
 	async query(stmt: string): Promise<Record<string, unknown>[]> {
-		const data = await this.request<Record<string, unknown>[] | null>(
+		const data = await this.read<Record<string, unknown>[] | null>(
 			"/api/query/sql",
 			{ stmt, mode: "readonly" },
-			{ retryable: true },
 		);
 		return data ?? [];
 	}
@@ -283,7 +277,7 @@ export class SiYuanKernelClient {
 	 * body when unset — the kernel defaults are page 1 / pageSize 32, and
 	 * `pageCount` in the response reveals the effective page size. `method: 0`
 	 * is hardcoded and `types`/`orderBy`/`groupBy` are omitted entirely, so the
-	 * SQL-smuggling bypass cannot be reintroduced by a caller. Pagination runs
+	 * SQL-smuggling bypass cannot be introduced by a caller. Pagination runs
 	 * in SQL (LIMIT/OFFSET), so an out-of-range `page` is a benign empty page.
 	 *
 	 * The non-nullable return rests on a kernel invariant: `data` is provably
@@ -297,11 +291,13 @@ export class SiYuanKernelClient {
 		page?: number;
 		pageSize?: number;
 	}): Promise<SearchResult> {
-		return this.request<SearchResult>(
-			"/api/search/fullTextSearchBlock",
-			{ ...params, method: 0 },
-			{ retryable: true },
-		);
+		return this.read<SearchResult>("/api/search/fullTextSearchBlock", {
+			query: params.query,
+			paths: params.paths,
+			page: params.page,
+			pageSize: params.pageSize,
+			method: 0,
+		});
 	}
 
 	/**
@@ -324,20 +320,17 @@ export class SiYuanKernelClient {
 		page?: number;
 		pageSize?: number;
 	}): Promise<SearchResult | null> {
-		return this.request<SearchResult | null>(
-			"/api/search/listInvalidBlockRefs",
-			params ?? {},
-			{ retryable: true },
-		);
+		return this.read<SearchResult | null>("/api/search/listInvalidBlockRefs", {
+			page: params?.page,
+			pageSize: params?.pageSize,
+		});
 	}
 
 	/** `/api/export/exportMdContent`. */
 	async exportMarkdown(id: string): Promise<ExportMarkdownResult> {
-		return this.request<ExportMarkdownResult>(
-			"/api/export/exportMdContent",
-			{ id },
-			{ retryable: true },
-		);
+		return this.read<ExportMarkdownResult>("/api/export/exportMdContent", {
+			id,
+		});
 	}
 
 	/**
@@ -351,11 +344,7 @@ export class SiYuanKernelClient {
 	 * with `code: -1`.
 	 */
 	async getHPathByID(id: string): Promise<string> {
-		return this.request<string>(
-			"/api/filetree/getHPathByID",
-			{ id },
-			{ retryable: true },
-		);
+		return this.read<string>("/api/filetree/getHPathByID", { id });
 	}
 
 	/**
@@ -365,11 +354,7 @@ export class SiYuanKernelClient {
 	 * surfaces as `SiYuanApiError`.
 	 */
 	async getChildBlocks(id: string): Promise<ChildBlock[]> {
-		return this.request<ChildBlock[]>(
-			"/api/block/getChildBlocks",
-			{ id },
-			{ retryable: true },
-		);
+		return this.read<ChildBlock[]>("/api/block/getChildBlocks", { id });
 	}
 
 	/**
@@ -387,8 +372,12 @@ export class SiYuanKernelClient {
 		/** Plain string — the kernel does `tagsArg.(string)`; an array would panic into a silent `code: 0` / `data: null`. */
 		tags?: string;
 	}): Promise<string> {
-		return this.request<string>("/api/filetree/createDocWithMd", params, {
-			retryable: false,
+		return this.write<string>("/api/filetree/createDocWithMd", {
+			notebook: params.notebook,
+			path: params.path,
+			markdown: params.markdown,
+			parentID: params.parentID,
+			tags: params.tags,
 		});
 	}
 
@@ -399,10 +388,9 @@ export class SiYuanKernelClient {
 		previousID?: string;
 		parentID?: string;
 	}): Promise<BlockTransaction[]> {
-		return this.request<BlockTransaction[]>(
+		return this.write<BlockTransaction[]>(
 			"/api/block/insertBlock",
 			blockWriteBody(params),
-			{ retryable: false },
 		);
 	}
 
@@ -416,10 +404,9 @@ export class SiYuanKernelClient {
 		data: string;
 		parentID: string;
 	}): Promise<BlockTransaction[]> {
-		return this.request<BlockTransaction[]>(
+		return this.write<BlockTransaction[]>(
 			"/api/block/appendBlock",
 			blockWriteBody(params),
-			{ retryable: false },
 		);
 	}
 
@@ -429,20 +416,15 @@ export class SiYuanKernelClient {
 		data: string;
 		lockType?: string;
 	}): Promise<BlockTransaction[]> {
-		return this.request<BlockTransaction[]>(
+		return this.write<BlockTransaction[]>(
 			"/api/block/updateBlock",
 			blockWriteBody(params),
-			{ retryable: false },
 		);
 	}
 
 	/** `/api/block/deleteBlock`. */
 	async deleteBlock(id: string): Promise<BlockTransaction[]> {
-		return this.request<BlockTransaction[]>(
-			"/api/block/deleteBlock",
-			{ id },
-			{ retryable: false },
-		);
+		return this.write<BlockTransaction[]>("/api/block/deleteBlock", { id });
 	}
 
 	/** `/api/block/moveBlock` — the kernel never sets `ret.Data` here, so this returns `null`, unlike insert/append/update/delete. */
@@ -451,9 +433,7 @@ export class SiYuanKernelClient {
 		previousID?: string;
 		parentID?: string;
 	}): Promise<null> {
-		return this.request<null>("/api/block/moveBlock", params, {
-			retryable: false,
-		});
+		return this.write<null>("/api/block/moveBlock", params);
 	}
 
 	/**
@@ -471,20 +451,12 @@ export class SiYuanKernelClient {
 	 * unresolvable and hits the same failure path as any unknown id.
 	 */
 	async renameDocByID(id: string, title: string): Promise<null> {
-		return this.request<null>(
-			"/api/filetree/renameDocByID",
-			{ id, title },
-			{ retryable: false },
-		);
+		return this.write<null>("/api/filetree/renameDocByID", { id, title });
 	}
 
-	/** `/api/filetree/removeDocByID`. Takes the endpoint's real field `id`; tool-schema naming is the extension's job. */
+	/** `/api/filetree/removeDocByID`. Takes the endpoint's real field `id`. */
 	async removeDocByID(id: string): Promise<null> {
-		return this.request<null>(
-			"/api/filetree/removeDocByID",
-			{ id },
-			{ retryable: false },
-		);
+		return this.write<null>("/api/filetree/removeDocByID", { id });
 	}
 
 	/** `/api/filetree/moveDocsByID`. */
@@ -492,15 +464,12 @@ export class SiYuanKernelClient {
 		fromIDs: string[];
 		toID: string;
 	}): Promise<null> {
-		return this.request<null>("/api/filetree/moveDocsByID", params, {
-			retryable: false,
-		});
+		return this.write<null>("/api/filetree/moveDocsByID", params);
 	}
 
 	/**
 	 * `/api/transactions` — enqueue one or more kernel transactions of block
-	 * operations (kernel `PerformTransactions`, auth posture
-	 * AuthenticatedAccess|AdminAccess|WritableAccess). Each element of
+	 * operations. Each element of
 	 * `transactions` is its own atomic unit: the kernel queues and commits
 	 * them independently, so `[A, B]` can commit A, roll B back, and still
 	 * resolve. Pass a single element for all-or-nothing across its ops.
@@ -537,7 +506,7 @@ export class SiYuanKernelClient {
 	 * success — so verify outcomes from a fresh read. Its one real payload
 	 * is a batched insert's new block id (`doOperations[].id`). This method
 	 * only guarantees the transactions have committed (or rolled back)
-	 * before it resolves — the handler blocks on the commit wait, so a tree
+	 * before it resolves — the call blocks on the commit wait, so a tree
 	 * read (`getChildBlocks`, `getHPathByID`) issued after it sees final
 	 * state; SQL-index reads can lag behind the kernel's index queues.
 	 *
@@ -548,8 +517,8 @@ export class SiYuanKernelClient {
 	 *
 	 * `reqId` is generated here, not a caller field: the kernel takes the
 	 * transaction's timestamp from it and FIFOs the transaction queue on
-	 * exactly that field, so this client stamps a strictly monotonic client
-	 * timestamp — a constant 0 would sort every batch ahead of
+	 * exactly that field, so this client stamps a strictly monotonic
+	 * process-wide timestamp — a constant 0 would sort every batch ahead of
 	 * already-queued transactions and jump the frontend's queue. The
 	 * ordering is wall-clock and subject to client/kernel clock skew, which
 	 * the client cannot see.
@@ -560,14 +529,13 @@ export class SiYuanKernelClient {
 	async transact(
 		transactions: [Transaction, ...Transaction[]],
 	): Promise<Transaction[]> {
-		// Strictly monotonic even when two calls land in the same millisecond.
-		const reqId = Math.max(Date.now(), this.lastReqId + 1);
-		this.lastReqId = reqId;
-		return this.request<Transaction[]>(
-			"/api/transactions",
-			{ transactions, reqId },
-			{ retryable: false },
-		);
+		// Strictly monotonic even when calls land in the same millisecond.
+		const reqId = Math.max(Date.now(), lastReqId + 1);
+		lastReqId = reqId;
+		return this.write<Transaction[]>("/api/transactions", {
+			transactions,
+			reqId,
+		});
 	}
 
 	/**
@@ -580,9 +548,7 @@ export class SiYuanKernelClient {
 		path: string,
 		body: Record<string, unknown>,
 	): Promise<NotebookInfo> {
-		const data = await this.request<{ notebook?: NotebookInfo }>(path, body, {
-			retryable: false,
-		});
+		const data = await this.write<{ notebook?: NotebookInfo }>(path, body);
 		if (data?.notebook == null) {
 			throw new SiYuanApiError(
 				200,
@@ -593,18 +559,30 @@ export class SiYuanKernelClient {
 		return data.notebook;
 	}
 
+	/** POST a read endpoint — retried once on network error, timeout, or 5xx. */
+	private read<T>(path: string, body: unknown): Promise<T> {
+		return this.request<T>(path, body, true);
+	}
+
+	/** POST a write endpoint — never retried. */
+	private write<T>(path: string, body: unknown): Promise<T> {
+		return this.request<T>(path, body, false);
+	}
+
 	/**
-	 * Single transport path for every endpoint method. Classification runs on
-	 * HTTP status first (401/403/429 also carry a `code: -1` envelope, so the
-	 * envelope parse must not run before the status check), then on the envelope
-	 * code. A read retries once on network error, timeout, or 5xx; writes never
-	 * retry; 401/403/429 never retry. A non-2xx rejection envelope keeps its
-	 * `code`/`msg`/`data` when the error surfaces. The timeout is per attempt.
+	 * Single transport path for every endpoint method; callers reach it via
+	 * read()/write() so retry classification lives in one place. Classification
+	 * runs on HTTP status first (401/403/429 also carry a `code: -1` envelope,
+	 * so the envelope parse must not run before the status check), then on the
+	 * envelope code. A read retries once on network error, timeout, or 5xx;
+	 * writes never retry; 401/403/429 never retry. A non-2xx rejection envelope
+	 * keeps its `code`/`msg`/`data` when the error surfaces. The timeout is per
+	 * attempt.
 	 */
 	private async request<T>(
 		path: string,
 		body: unknown,
-		opts: { retryable: boolean },
+		retryable: boolean,
 	): Promise<T> {
 		const url = `${this.baseUrl}${path}`;
 		const init: RequestInit = {
@@ -617,6 +595,7 @@ export class SiYuanKernelClient {
 		};
 
 		for (let attempt = 0; ; attempt++) {
+			const canRetry = retryable && attempt === 0;
 			let res: Response;
 			try {
 				res = await this.doFetch(url, {
@@ -624,15 +603,10 @@ export class SiYuanKernelClient {
 					signal: AbortSignal.timeout(TIMEOUT_MS),
 				});
 			} catch (err) {
-				if (opts.retryable && attempt === 0) {
+				if (canRetry) {
 					continue;
 				}
-				if (isTimeoutError(err)) {
-					throw new SiYuanTimeoutError(TIMEOUT_MS);
-				}
-				throw new SiYuanNetworkError(
-					err instanceof Error ? { cause: err } : undefined,
-				);
+				throw transportError(err);
 			}
 
 			// Unconsumed bodies pin the keep-alive connection; cancel before
@@ -645,25 +619,27 @@ export class SiYuanKernelClient {
 				cancelBody(res);
 				throw new SiYuanRateLimitError(res.status, parseRetryAfter(res));
 			}
-			if (res.status >= 500 && opts.retryable && attempt === 0) {
+			if (res.status >= 500 && canRetry) {
 				cancelBody(res);
 				continue;
 			}
+			let text: string;
+			try {
+				text = await res.text();
+			} catch (err) {
+				if (canRetry) {
+					cancelBody(res);
+					continue;
+				}
+				throw transportError(err);
+			}
 			let envelope: Envelope | undefined;
 			try {
-				const body: unknown = await res.json();
-				if (isEnvelope(body)) {
-					envelope = body;
+				const parsed: unknown = JSON.parse(text);
+				if (isEnvelope(parsed)) {
+					envelope = parsed;
 				}
-			} catch (err) {
-				// A stalled body trips the same timeout signal as the fetch itself.
-				if (isTimeoutError(err)) {
-					if (opts.retryable && attempt === 0) {
-						cancelBody(res);
-						continue;
-					}
-					throw new SiYuanTimeoutError(TIMEOUT_MS);
-				}
+			} catch {
 				// Proxy corruption, HTML error page, … — leave envelope undefined.
 			}
 
