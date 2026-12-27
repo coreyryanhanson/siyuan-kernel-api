@@ -13,15 +13,25 @@ export class SiYuanKernelError extends Error {
 	}
 }
 
-/** Non-2xx status the kernel did not classify more specifically, a 2xx whose body is not a gulu envelope (`code`/`msg` absent or `code !== 0`), or a 2xx success envelope whose guarded unwrap failed (a promised `data` field is missing or `null`). */
+/**
+ * Any response outside the specific auth/rate-limit classes:
+ * - non-2xx: `code`/`msg`/`data` are preserved for a rejecting envelope,
+ *   otherwise only `status` is set
+ * - 2xx whose body is not a success envelope: fields are preserved for a
+ *   rejecting envelope (`code !== 0`), otherwise `code`/`msg` are undefined
+ * - 2xx success envelope whose guarded unwrap failed: client-supplied `msg`
+ *   with `code: undefined`
+ */
 export class SiYuanApiError extends SiYuanKernelError {
 	readonly status: number;
 	/** Envelope `code`; undefined when the body carried no parseable envelope or when a guarded unwrap failed on a success envelope. Discriminator at `status: 200` / `code: undefined`: the client's own `msg` text means a guarded unwrap failed, no `msg` means the body was not a parseable envelope. */
 	readonly code?: number | undefined;
 	/** Envelope `msg`, or the client's own text when a guarded unwrap failed (the kernel sends no `msg` there); undefined when the body carried no parseable envelope. */
 	readonly msg?: string | undefined;
+	/** Envelope `data` from a rejecting envelope (e.g. kernel `reason`/`closeTimeout` payloads); undefined when the body carried no parseable envelope or when a guarded unwrap failed. */
+	readonly data?: unknown;
 
-	constructor(status: number, code?: number, msg?: string) {
+	constructor(status: number, code?: number, msg?: string, data?: unknown) {
 		const detail = `HTTP ${status}${
 			code === undefined ? "" : `, code ${code}`
 		}${msg ? `: ${msg}` : ""}`;
@@ -30,6 +40,7 @@ export class SiYuanApiError extends SiYuanKernelError {
 		this.status = status;
 		this.code = code;
 		this.msg = msg;
+		this.data = data;
 	}
 }
 

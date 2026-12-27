@@ -17,18 +17,19 @@
  * Expect an "Abnormal State" dialog in any open SiYuan GUI during the run:
  * the stale-id bulk-path cases make the kernel panic and recover inside a
  * transaction (recover → rollback → `txerr` push), and the frontend pops
- * the dialog on every `txerr`. The rollback is the pinned behavior — the
- * dialog is not evidence of data damage — but let the run finish, then
- * choose "Rebuild index" (harmless, and clears the deliberate index
- * residue the rollback cases leave behind).
+ * the dialog on every `txerr`. The dialog is the kernel's `txerr` broadcast;
+ * the batch still rolls back, restoring the document source and its derived
+ * blocktree/SQL indexes.
  *
- * Every batch goes through the client's `transact()` method, every read
- * through the client. Three probe instruments are raw HTTP
- * because their routes are deliberately absent from the client surface:
- * `getBlockKramdown` (the non-healing by-id detector), `getBlockInfo`
- * (the kernel's one reindexing heal route), and `undoState`. No
- * `flushTransaction` drain is issued anywhere — every assertion reads
- * directly after the ack, which is itself part of what is pinned.
+ * Every batch goes through the client's `transact()` method and assertion
+ * reads use the client except three raw probe instruments whose routes are
+ * deliberately absent from its surface: `getBlockKramdown` (by-id resolution
+ * through the blocktree index), `undoState`, and `flushTransaction`. Fixture
+ * readiness uses the raw `getNotebookConf` helper in `support.ts` (also off
+ * the client surface). No drain runs before a synchronous post-ack
+ * assertion; direct visibility of source/blocktree state after the ack is
+ * itself part of what is pinned. The SQL convergence assertion explicitly
+ * drains first because SQL-index reads are documented as asynchronous.
  *
  * Cases run in declaration order; each `it()` documents the behavior it
  * pins.
@@ -43,7 +44,9 @@ import {
 	TOKEN,
 	rawPost,
 	sleep,
+	sqlString,
 	waitFor,
+	waitNotebookReady,
 } from "./support.js";
 
 const ENABLED = process.env.SIYUAN_INTEGRATION_PROBE === "1";
@@ -155,24 +158,34 @@ describe.skipIf(!CONFIGURED)(
 
 		// --- probe instruments (raw; routes off the client surface) ---------
 		/**
-		 * The non-healing by-id detector: `getBlockKramdown` resolves the id
-		 * through the blocktrees index without reindexing, so a damaged id
-		 * answers `code: -1` while SQL and the doc-root walk read healthy.
-		 * An empty `mode` string fails every id — send no `mode` field.
+		 * By-id resolution through the blocktrees index (no reindexing): live
+		 * ids answer `code: 0`, deleted/unknown ids `code: -1`. An empty `mode`
+		 * string fails every id — send no `mode` field.
 		 */
 		async function kramdown(id: string): Promise<number> {
 			return (await rawEnvelope("/api/block/getBlockKramdown", { id })).code;
 		}
 
 		/**
-		 * The kernel's one reindexing heal route; it is blind to
-		 * interior-row damage (the damage round-trip case pins that).
+		 * Create a 40-paragraph doc, then roll back 30 deletes + a skip-class
+		 * move (31 ops, per-op path) and assert the shared restored state.
 		 */
-		async function blockInfo(id: string): Promise<number> {
-			return (await rawEnvelope("/api/block/getBlockInfo", { id })).code;
+		async function exhaustedRollback(tag: string) {
+			const { docId, ids } = await paraDoc(tag, 40);
+			const p = (i: number) => pick(ids, token(tag, i));
+			const thirty = Array.from({ length: 30 }, (_, i) => del(p(i)));
+			await client.transact([{ doOperations: [...thirty, skipMove(p(35))] }]);
+			expect(await childIds(docId)).toHaveLength(40);
+			expect(await kramdown(p(0))).toBe(0);
+			expect(await kramdown(p(29))).toBe(0);
+			expect(await kramdown(p(35))).toBe(0);
+			return { docId, p, thirty };
 		}
 
-		/** Editor-scoped undo log state; dead as an evidence channel. */
+		/**
+		 * Whether the editor undo log has a record for this root doc;
+		 * API-marked transactions leave none.
+		 */
 		async function undoState(rootID: string): Promise<boolean> {
 			const res = await rawEnvelope("/api/transactions/undoState", { rootID });
 			expect(res.code).toBe(0);
@@ -203,6 +216,7 @@ describe.skipIf(!CONFIGURED)(
 			}
 
 			box = (await client.createNotebook(`${BOX_PREFIX}${ts}`)).id;
+			await waitNotebookReady(box);
 		});
 
 		afterAll(async () => {
@@ -357,113 +371,84 @@ describe.skipIf(!CONFIGURED)(
 		);
 
 		it(
-			"rollback index damage round trip: invisible to SQL/walk, visible only by-id; retry no-ops; heal route blind; a committed write repairs and the retry lands",
+			"rollback restores source, SQL, and by-id indexes; a retried delete lands immediately",
 			{ timeout: 120_000 },
 			async () => {
-				const { docId, ids } = await paraDoc("damage", 8);
-				const p = (i: number) => pick(ids, token("damage", i));
+				const { docId, ids } = await paraDoc("restore", 8);
+				const p = (i: number) => pick(ids, token("restore", i));
 
-				// Wait for the SQL index so the intact-rows assert below is
-				// measuring the damage, not index lag.
+				// Wait for the baseline SQL rows before the rollback convergence
+				// check below.
 				await waitFor(
 					() =>
 						client.query(
-							`SELECT id FROM blocks WHERE root_id = '${docId}' AND type = 'p'`,
+							"SELECT id FROM blocks WHERE root_id = " +
+								sqlString(docId) +
+								" AND type = 'p'",
 						),
 					(rows) => rows.length === 8,
 				);
 
-				// Per-op path (<32 ops): both deletes execute (their index
-				// rows are removed synchronously), then the skip-class move
-				// rolls the whole batch back.
+				// Per-op path (<32 ops): both deletes execute, then the
+				// skip-class move rolls the whole batch back.
 				await client.transact([
 					{ doOperations: [del(p(0)), del(p(1)), skipMove(p(2))] },
 				]);
 
-				// The tree is intact — the walk reads all 8 paragraphs.
-				const walk = await childIds(docId);
-				expect(walk).toHaveLength(8);
+				// Rollback restores the source and blocktree index synchronously.
+				expect(await childIds(docId)).toHaveLength(8);
+				expect(await kramdown(p(0))).toBe(0);
+				expect(await kramdown(p(1))).toBe(0);
+				expect(await kramdown(p(4))).toBe(0);
 
-				// The SQL rows are intact too — the rollback precedes index
-				// queueing, so no tool-surface read shows anything wrong.
+				// SQL indexing is asynchronous, so drain the queue before checking
+				// that it converged to the restored tree.
+				const flushed = await rawEnvelope("/api/sqlite/flushTransaction", {});
+				expect(flushed.code).toBe(0);
 				const sqlP0 = await client.query(
-					`SELECT id FROM blocks WHERE id = '${p(0)}'`,
+					"SELECT id FROM blocks WHERE id = " + sqlString(p(0)),
 				);
 				expect(sqlP0).toHaveLength(1);
 
-				// By-id resolution is the only damaged instrument: the two
-				// executed ids answer not-found, the untouched control reads.
-				expect(await kramdown(p(0))).toBe(-1);
-				expect(await kramdown(p(1))).toBe(-1);
-				expect(await kramdown(p(4))).toBe(0);
-
-				// A retried delete of a damaged id acks success and silently
-				// no-ops — the batch commits, the walk is unchanged.
-				await client.transact([{ doOperations: [del(p(0))] }]);
-				expect(await childIds(docId)).toHaveLength(8);
-
-				// The kernel's own heal route cannot repair interior-row
-				// damage: getBlockInfo answers not-found and the detector is
-				// unchanged.
-				expect(await blockInfo(p(0))).toBe(-1);
-				expect(await kramdown(p(0))).toBe(-1);
-
-				// A committed write to the touched doc re-upserts the whole
-				// tree's rows: resolution is restored...
-				await client.updateBlock({
-					id: p(4),
-					data: `${token("damage", 4)} repaired`,
-				});
-				expect(await kramdown(p(0))).toBe(0);
-
-				// ...and the retried delete now lands.
+				// A retried delete now lands and removes the live id.
 				await client.transact([{ doOperations: [del(p(0))] }]);
 				expect(await childIds(docId)).toHaveLength(7);
+				expect(await kramdown(p(0))).toBe(-1);
+				expect(await kramdown(p(4))).toBe(0);
 			},
 		);
 
 		it(
-			"all-ops-executed residue: a whole-batch re-issue lands nothing at either size; only a committed write restores resolvability, and the re-issue then lands",
+			"all-ops-executed rollback restores every deleted identity; the per-op re-issue lands",
 			{ timeout: 120_000 },
 			async () => {
-				const { docId, ids } = await paraDoc("exhausted", 40);
-				const p = (i: number) => pick(ids, token("exhausted", i));
+				const { docId, p, thirty } = await exhaustedRollback("exhausted-perop");
 
-				// 31 ops stays on the per-op path: all 30 deletes execute
-				// (every one of their index rows removed), then the skip-class
-				// move rolls the batch back — every judged id is damaged.
-				const thirty = Array.from({ length: 30 }, (_, i) => del(p(i)));
-				await client.transact([{ doOperations: [...thirty, skipMove(p(35))] }]);
-				expect(await childIds(docId)).toHaveLength(40);
-				expect(await kramdown(p(0))).toBe(-1);
-
-				// <32 re-issue: every op hits the damaged not-found arm —
-				// silent no-ops behind a success ack, nothing re-upserted.
+				// The re-issued <32-op batch lands: all 30 deleted, 10 remain.
 				await client.transact([{ doOperations: thirty }]);
-				expect(await childIds(docId)).toHaveLength(40);
+				expect(await childIds(docId)).toHaveLength(10);
 				expect(await kramdown(p(0))).toBe(-1);
+				expect(await kramdown(p(30))).toBe(0);
+			},
+		);
 
-				// ≥32 re-issue: the bulk path loads one tree from ops[0].ID —
-				// the damaged id defeats the load, the whole batch no-ops.
+		it(
+			"re-issued ≥32-op batch lands through the bulk path after rollback",
+			{ timeout: 120_000 },
+			async () => {
+				const { docId, p, thirty } = await exhaustedRollback("exhausted-bulk");
+
+				// ≥32 ops takes the bulk path; the restored identities load and
+				// all 32 deletes land, leaving 8 paragraphs.
 				await client.transact([
 					{
 						doOperations: [...thirty, del(p(30)), del(p(31))],
 					},
 				]);
-				expect(await childIds(docId)).toHaveLength(40);
+				expect(await childIds(docId)).toHaveLength(8);
 				expect(await kramdown(p(0))).toBe(-1);
-				expect(await kramdown(p(31))).toBe(0);
-
-				// One committed write to the doc restores resolution...
-				await client.updateBlock({
-					id: p(39),
-					data: `${token("exhausted", 39)} repaired`,
-				});
-				expect(await kramdown(p(0))).toBe(0);
-
-				// ...and the re-issue now lands: all 30 deleted, 10 remain.
-				await client.transact([{ doOperations: thirty }]);
-				expect(await childIds(docId)).toHaveLength(10);
+				expect(await kramdown(p(31))).toBe(-1);
+				expect(await kramdown(p(32))).toBe(0);
 			},
 		);
 

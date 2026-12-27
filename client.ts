@@ -311,11 +311,12 @@ export class SiYuanKernelClient {
 	 * 1/32 defaults apply.
 	 *
 	 * Out-of-range `page`: the pagination slice panics (`start > len`) and
-	 * the recovery middleware flushes an empty HTTP 200, which surfaces as
-	 * `SiYuanApiError` — an empty body is indistinguishable from proxy
-	 * corruption, so it is never silently null. A page at the
-	 * exact-multiple boundary returns an empty page object — the benign
-	 * end-of-results signal; the panic path above is not one.
+	 * the recovery middleware answers HTTP 500 with a `code: -1` error
+	 * envelope. As a read it gets the single 5xx retry, then surfaces as
+	 * `SiYuanApiError` carrying `status: 500`, `code: -1`, and the kernel's
+	 * localized `msg`. A page at the exact-multiple boundary returns an
+	 * empty page object — the benign end-of-results signal; the panic path
+	 * above is not one.
 	 * (fullTextSearchBlock paginates in SQL instead, so the same params yield
 	 * a benign empty page there — not a shared contract.)
 	 */
@@ -371,7 +372,13 @@ export class SiYuanKernelClient {
 		);
 	}
 
-	/** `/api/filetree/createDocWithMd`. `parentID`/`tags` pass through when set. */
+	/**
+	 * `/api/filetree/createDocWithMd`. `parentID`/`tags` pass through when set.
+	 *
+	 * Rejection envelopes can carry a structured `data.reason`
+	 * (`legacyPathUnsupported`, `pathAmbiguous`, or `indexUnavailable`, with
+	 * optional `cleanIDs`/`unsupportedIDs`), surfaced on `SiYuanApiError.data`.
+	 */
 	async createDocWithMarkdown(params: {
 		notebook: string;
 		path: string;
@@ -501,7 +508,10 @@ export class SiYuanKernelClient {
 	 * Execution-phase rejections roll that transaction back — the kernel
 	 * reports those failure reasons only on its editor websocket, and a
 	 * rejected op is additionally pushed to every connected GUI, which pops
-	 * its "Abnormal State" dialog. Other rejections throw as plain
+	 * its "Abnormal State" dialog. Rollback restores the document source and
+	 * its blocktree index synchronously and queues SQL convergence to the
+	 * restored tree, so retried operations see intact identities; SQL-index
+	 * reads remain asynchronous. Other rejections throw as plain
 	 * `SiYuanApiError`s (`code: -1` envelopes): an unbooted kernel, an
 	 * unparseable or empty payload, failed flashcard validation, an
 	 * encrypted-box lease rejection, a template-plan attach error, or a
@@ -587,8 +597,9 @@ export class SiYuanKernelClient {
 	 * Single transport path for every endpoint method. Classification runs on
 	 * HTTP status first (401/403/429 also carry a `code: -1` envelope, so the
 	 * envelope parse must not run before the status check), then on the envelope
-	 * code. One retry, reads only, on network error / timeout / 5xx; never on
-	 * 401/403/429. The timeout is per attempt.
+	 * code. A read retries once on network error, timeout, or 5xx; writes never
+	 * retry; 401/403/429 never retry. A non-2xx rejection envelope keeps its
+	 * `code`/`msg`/`data` when the error surfaces. The timeout is per attempt.
 	 */
 	private async request<T>(
 		path: string,
@@ -634,20 +645,16 @@ export class SiYuanKernelClient {
 				cancelBody(res);
 				throw new SiYuanRateLimitError(res.status, parseRetryAfter(res));
 			}
-			// 5xx gets the retry; other non-2xx (400/404/405) do not. A 5xx with an
-			// unparseable body still surfaces as SiYuanApiError with the status.
 			if (res.status >= 500 && opts.retryable && attempt === 0) {
 				cancelBody(res);
 				continue;
 			}
-			if (!res.ok) {
-				cancelBody(res);
-				throw new SiYuanApiError(res.status);
-			}
-
-			let parsed: unknown;
+			let envelope: Envelope | undefined;
 			try {
-				parsed = await res.json();
+				const body: unknown = await res.json();
+				if (isEnvelope(body)) {
+					envelope = body;
+				}
 			} catch (err) {
 				// A stalled body trips the same timeout signal as the fetch itself.
 				if (isTimeoutError(err)) {
@@ -657,20 +664,21 @@ export class SiYuanKernelClient {
 					}
 					throw new SiYuanTimeoutError(TIMEOUT_MS);
 				}
-				// Proxy corruption, HTML error page, … — keep the mapping total.
-				throw new SiYuanApiError(res.status);
+				// Proxy corruption, HTML error page, … — leave envelope undefined.
 			}
-			if (!isEnvelope(parsed)) {
-				throw new SiYuanApiError(res.status);
-			}
-			if (parsed.code !== 0) {
+
+			if (envelope && envelope.code !== 0) {
 				throw new SiYuanApiError(
 					res.status,
-					parsed.code,
-					typeof parsed.msg === "string" ? parsed.msg : undefined,
+					envelope.code,
+					typeof envelope.msg === "string" ? envelope.msg : undefined,
+					envelope.data,
 				);
 			}
-			return parsed.data as T;
+			if (!envelope || !res.ok) {
+				throw new SiYuanApiError(res.status);
+			}
+			return envelope.data as T;
 		}
 	}
 }

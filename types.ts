@@ -15,8 +15,8 @@ export type NotebookInfo = {
 	unlocked: boolean;
 	closed: boolean;
 	/**
-	 * Top-level doc count. Ships since kernel v3.7.3 (older kernels omit the
-	 * key — `undefined` at runtime); even then it is 0 unless the workspace's
+	 * Top-level doc count. Optional: kernels without box-doc omit the key
+	 * (`undefined` at runtime). When present it is 0 unless the workspace's
 	 * box-doc setting is on and the notebook is open (see `listNotebooks()`'s
 	 * `boxDocEnabled`), and 0 for an empty or unreadable notebook. Single-row
 	 * returns (createNotebook/createEncryptedNotebook) carry no envelope flag —
@@ -29,10 +29,9 @@ export type NotebookInfo = {
 export type NotebookList = {
 	/**
 	 * Whether the workspace's box-doc setting is on — the gate that makes
-	 * `subFileCount` meaningful. Ships since kernel v3.7.3; older kernels omit
-	 * the key entirely (`undefined` at runtime = off, since box-doc did not
-	 * exist before v3.7.3). Read it with a truthy check, not `=== false`, which
-	 * `undefined` would misread as on.
+	 * `subFileCount` meaningful. Optional: kernels without box-doc omit the
+	 * key (`undefined` at runtime means off). Read it with a truthy check, not
+	 * `=== false`, which `undefined` would misread as on.
 	 */
 	boxDocEnabled?: boolean;
 	notebooks: NotebookInfo[];

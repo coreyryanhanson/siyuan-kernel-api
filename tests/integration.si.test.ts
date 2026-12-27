@@ -33,7 +33,9 @@ import {
 	TOKEN,
 	rawPost,
 	sleep,
+	sqlString,
 	waitFor,
+	waitNotebookReady,
 } from "./support.js";
 
 const ENABLED = process.env.SIYUAN_INTEGRATION === "1";
@@ -55,7 +57,7 @@ const STAGE_B_ENABLED = ENABLED && MASTER_PASSWORD !== "";
  * sum.
  */
 const THROTTLE_LOCK_MS = 240_000;
-/** Lock is 240 s; margin must absorb clock/timing skew — 5 s raced it once. */
+/** Lock is 240 s; the 15 s margin absorbs clock/timing skew. */
 const SLEEP_MARGIN_MS = 15_000;
 
 async function envelopeData(res: Response): Promise<unknown> {
@@ -159,6 +161,7 @@ describe.skipIf(!CONFIGURED)(
 			// second box to prove path narrowing); no case asserts against it.
 			fixtureABox = await rawCreateNotebook(`pi-kb-test-fixture-a-${ts}`);
 			fixtureBBox = await rawCreateNotebook(`pi-kb-test-fixture-b-${ts}`);
+			await waitNotebookReady(fixtureABox);
 
 			// Seed fixture-a raw (isolates setup from client bugs and keeps the
 			// verified-create raw-call contrast clean); the unique marker makes
@@ -263,7 +266,8 @@ describe.skipIf(!CONFIGURED)(
 				const rows = await waitFor(
 					() =>
 						client.query(
-							`SELECT id, root_id, content FROM blocks WHERE type='d' AND box='${fixtureABox}'`,
+							"SELECT id, root_id, content FROM blocks WHERE type='d' AND box=" +
+								sqlString(fixtureABox),
 						),
 					(queried) => queried.length >= 2,
 				);
@@ -287,15 +291,15 @@ describe.skipIf(!CONFIGURED)(
 				expect(Array.isArray(transactions)).toBe(true);
 				const opId = transactions[0]?.doOperations[0]?.id;
 				expect(typeof opId).toBe("string");
+				if (typeof opId !== "string")
+					throw new Error("appendBlock returned no op id");
 				// Bounded wait — the blocks table lags the append (~3 s, observed).
 				const appended = await waitFor(
-					() => client.query(`SELECT id FROM blocks WHERE id='${opId}'`),
+					() =>
+						client.query("SELECT id FROM blocks WHERE id=" + sqlString(opId)),
 					(queried) => queried.length >= 1,
 				);
 				expect(appended).toHaveLength(1);
-
-				if (typeof opId !== "string")
-					throw new Error("appendBlock returned no op id");
 
 				// Pin getChildBlocks on a freshly appended childless paragraph:
 				// code 0 with data [] (never null), and an unknown id rejects
@@ -389,15 +393,16 @@ describe.skipIf(!CONFIGURED)(
 					return;
 				}
 				// Single live call: capture the rejection once, assert the typed
-				// error and its envelope code. (The kernel's `closeTimeout: 7000`
-				// payload rides in the envelope `data`, which SiYuanApiError does
-				// not surface — code/msg is all the client exposes.)
+				// error, its envelope code, and the structured closeTimeout data.
 				const failure = await client.renameDocByID(fixtureABox, renamed).then(
 					() => null,
 					(err: unknown) => err,
 				);
 				expect(failure).toBeInstanceOf(SiYuanApiError);
 				expect((failure as SiYuanApiError).code).toBe(-1);
+				expect((failure as SiYuanApiError).data).toEqual({
+					closeTimeout: 7000,
+				});
 			},
 		);
 
@@ -416,7 +421,10 @@ describe.skipIf(!CONFIGURED)(
 				const targetRows = await waitFor(
 					() =>
 						client.query(
-							`SELECT id FROM blocks WHERE box='${fixtureABox}' AND type='p' AND content='${targetMarker}'`,
+							"SELECT id FROM blocks WHERE box=" +
+								sqlString(fixtureABox) +
+								" AND type='p' AND content=" +
+								sqlString(targetMarker),
 						),
 					(queried) => queried.length >= 1,
 				);
@@ -443,14 +451,16 @@ describe.skipIf(!CONFIGURED)(
 				expect(typeof row?.content).toBe("string");
 				expect(typeof row?.updated).toBe("string");
 
-				// Page far beyond the result set: the pagination
-				// slice panics (start > len) and the recovery middleware flushes an
-				// empty HTTP 200 — the client maps that to SiYuanApiError (an empty
-				// body is indistinguishable from proxy corruption, so it is never
-				// silently null).
-				await expect(
-					client.listInvalidBlockRefs({ page: 9999 }),
-				).rejects.toBeInstanceOf(SiYuanApiError);
+				// Page far beyond the result set: the pagination slice panics
+				// (start > len) and recovery answers HTTP 500 with a code -1
+				// envelope — the client retries the read once, then preserves
+				// the envelope fields on the final failure.
+				const farPageError = await client
+					.listInvalidBlockRefs({ page: 9999 })
+					.catch((err: unknown) => err);
+				expect(farPageError).toBeInstanceOf(SiYuanApiError);
+				expect((farPageError as SiYuanApiError).status).toBe(500);
+				expect((farPageError as SiYuanApiError).code).toBe(-1);
 
 				// Clear: removing the referencing doc removes the refs entirely;
 				// the planted marker must drop off the list.

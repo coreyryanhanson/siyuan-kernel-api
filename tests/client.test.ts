@@ -4,7 +4,6 @@ import type { Transaction } from "../types.js";
 import {
 	SiYuanApiError,
 	SiYuanAuthError,
-	SiYuanKernelError,
 	SiYuanNetworkError,
 	SiYuanRateLimitError,
 	SiYuanTimeoutError,
@@ -101,58 +100,36 @@ describe("error mapping", () => {
 		await expect(client(fn).getVersion()).rejects.toThrow(SiYuanAuthError);
 	});
 
-	it("maps 429 to SiYuanRateLimitError with the parsed Retry-After", async () => {
-		const { fn } = mockFetch(() =>
-			jsonResponse(
-				429,
-				{ code: -1, msg: "throttled" },
-				{ "Retry-After": "60" },
-			),
-		);
-		const err = await client(fn)
-			.getVersion()
-			.catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(SiYuanRateLimitError);
-		expect((err as SiYuanRateLimitError).retryAfterSeconds).toBe(60);
-	});
+	it.each([
+		["60", 60],
+		["0", 0],
+		[undefined, undefined],
+		["later", undefined],
+	] as const)(
+		"maps 429 to SiYuanRateLimitError with Retry-After %s parsed as %s",
+		async (header, expected) => {
+			const { fn } = mockFetch(() =>
+				jsonResponse(
+					429,
+					{ code: -1, msg: "throttled" },
+					header === undefined ? undefined : { "Retry-After": header },
+				),
+			);
+			const err = await client(fn)
+				.getVersion()
+				.catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(SiYuanRateLimitError);
+			expect((err as SiYuanRateLimitError).retryAfterSeconds).toBe(expected);
+		},
+	);
 
-	it("parses Retry-After: 0 as 0", async () => {
+	it("maps an envelope code != 0 on 200 to SiYuanApiError with code, msg, and data", async () => {
 		const { fn } = mockFetch(() =>
-			jsonResponse(429, { code: -1, msg: "throttled" }, { "Retry-After": "0" }),
-		);
-		const err = await client(fn)
-			.getVersion()
-			.catch((e: unknown) => e);
-		expect((err as SiYuanRateLimitError).retryAfterSeconds).toBe(0);
-	});
-
-	it("leaves retryAfterSeconds undefined when Retry-After is absent", async () => {
-		const { fn } = mockFetch(() =>
-			jsonResponse(429, { code: -1, msg: "throttled" }),
-		);
-		const err = await client(fn)
-			.getVersion()
-			.catch((e: unknown) => e);
-		expect((err as SiYuanRateLimitError).retryAfterSeconds).toBeUndefined();
-	});
-
-	it("leaves retryAfterSeconds undefined when Retry-After is unparseable", async () => {
-		const { fn } = mockFetch(() =>
-			jsonResponse(
-				429,
-				{ code: -1, msg: "throttled" },
-				{ "Retry-After": "later" },
-			),
-		);
-		const err = await client(fn)
-			.getVersion()
-			.catch((e: unknown) => e);
-		expect((err as SiYuanRateLimitError).retryAfterSeconds).toBeUndefined();
-	});
-
-	it("maps an envelope code != 0 on 200 to SiYuanApiError with code and msg", async () => {
-		const { fn } = mockFetch(() =>
-			jsonResponse(200, { code: -1, msg: "boom", data: null }),
+			jsonResponse(200, {
+				code: -1,
+				msg: "boom",
+				data: { reason: "indexUnavailable" },
+			}),
 		);
 		const err = await client(fn)
 			.getVersion()
@@ -161,6 +138,9 @@ describe("error mapping", () => {
 		expect((err as SiYuanApiError).status).toBe(200);
 		expect((err as SiYuanApiError).code).toBe(-1);
 		expect((err as SiYuanApiError).msg).toBe("boom");
+		expect((err as SiYuanApiError).data).toEqual({
+			reason: "indexUnavailable",
+		});
 	});
 
 	it("maps other non-2xx (400) to SiYuanApiError carrying the HTTP status", async () => {
@@ -171,6 +151,63 @@ describe("error mapping", () => {
 		expect(err).toBeInstanceOf(SiYuanApiError);
 		expect((err as SiYuanApiError).status).toBe(400);
 		expect((err as SiYuanApiError).code).toBeUndefined();
+	});
+
+	it("retries a read on a 500 rejection envelope, then preserves its fields", async () => {
+		const { fn } = mockFetch(() =>
+			jsonResponse(500, {
+				code: -1,
+				msg: "panic recovered",
+				data: { reason: "panic" },
+			}),
+		);
+		const err = await client(fn)
+			.getVersion()
+			.catch((e: unknown) => e);
+		expect(fn).toHaveBeenCalledTimes(2);
+		expect(err).toBeInstanceOf(SiYuanApiError);
+		expect((err as SiYuanApiError).status).toBe(500);
+		expect((err as SiYuanApiError).code).toBe(-1);
+		expect((err as SiYuanApiError).msg).toBe("panic recovered");
+		expect((err as SiYuanApiError).data).toEqual({ reason: "panic" });
+	});
+
+	it("does not retry a write on a 500 rejection envelope and preserves its fields", async () => {
+		const { fn } = mockFetch(() =>
+			jsonResponse(500, {
+				code: -1,
+				msg: "panic recovered",
+				data: { reason: "panic" },
+			}),
+		);
+		const err = await client(fn)
+			.removeDocByID("d1")
+			.catch((e: unknown) => e);
+		expect(fn).toHaveBeenCalledTimes(1);
+		expect(err).toBeInstanceOf(SiYuanApiError);
+		expect((err as SiYuanApiError).status).toBe(500);
+		expect((err as SiYuanApiError).code).toBe(-1);
+		expect((err as SiYuanApiError).msg).toBe("panic recovered");
+		expect((err as SiYuanApiError).data).toEqual({ reason: "panic" });
+	});
+
+	it("preserves a 4xx rejection envelope without retrying", async () => {
+		const { fn } = mockFetch(() =>
+			jsonResponse(409, {
+				code: -1,
+				msg: "busy",
+				data: { reason: "conflict" },
+			}),
+		);
+		const err = await client(fn)
+			.getVersion()
+			.catch((e: unknown) => e);
+		expect(fn).toHaveBeenCalledTimes(1);
+		expect(err).toBeInstanceOf(SiYuanApiError);
+		expect((err as SiYuanApiError).status).toBe(409);
+		expect((err as SiYuanApiError).code).toBe(-1);
+		expect((err as SiYuanApiError).msg).toBe("busy");
+		expect((err as SiYuanApiError).data).toEqual({ reason: "conflict" });
 	});
 
 	it("maps a 5xx with a garbage body to SiYuanApiError with the status and no envelope fields", async () => {
@@ -218,22 +255,6 @@ describe("error mapping", () => {
 			.catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(SiYuanApiError);
 		expect((err as SiYuanApiError).status).toBe(200);
-	});
-
-	it("never throws the bare base class", async () => {
-		const responses = [401, 403, 429, 400, 500].map(
-			(status) => () => jsonResponse(status, { code: -1, msg: "x" }),
-		);
-		for (const handler of responses) {
-			const { fn } = mockFetch(handler);
-			const err = await client(fn)
-				.getVersion()
-				.catch((e: unknown) => e);
-			expect(err).toBeInstanceOf(SiYuanKernelError);
-			expect((err as SiYuanKernelError).constructor).not.toBe(
-				SiYuanKernelError,
-			);
-		}
 	});
 });
 
@@ -330,63 +351,6 @@ describe("retry policy", () => {
 			expect(writeFn).toHaveBeenCalledTimes(1);
 		},
 	);
-
-	it("reads retry once on 5xx (2 calls); writes never retry (1 call)", async () => {
-		for (const [call, expected] of [
-			[(c: SiYuanKernelClient) => c.getVersion(), 2],
-			[(c: SiYuanKernelClient) => c.query("SELECT id FROM blocks LIMIT 1"), 2],
-			[
-				(c: SiYuanKernelClient) =>
-					c.fullTextSearch({ query: "q", paths: ["nb1"] }),
-				2,
-			],
-			[(c: SiYuanKernelClient) => c.listNotebooks(), 2],
-			[(c: SiYuanKernelClient) => c.listInvalidBlockRefs(), 2],
-			[(c: SiYuanKernelClient) => c.exportMarkdown("d1"), 2],
-			[(c: SiYuanKernelClient) => c.getChildBlocks("b1"), 2],
-			[(c: SiYuanKernelClient) => c.getHPathByID("d1"), 2],
-			[(c: SiYuanKernelClient) => c.getEncryptedNotebookStatus(), 2],
-			[(c: SiYuanKernelClient) => c.createNotebook("NB"), 1],
-			[(c: SiYuanKernelClient) => c.createEncryptedNotebook("NB", "pw"), 1],
-			[(c: SiYuanKernelClient) => c.unlockAndOpenNotebook("nb", "pw"), 1],
-			[(c: SiYuanKernelClient) => c.renameNotebook("nb", "New"), 1],
-			[(c: SiYuanKernelClient) => c.openNotebook("nb"), 1],
-			[(c: SiYuanKernelClient) => c.closeNotebook("nb"), 1],
-			[(c: SiYuanKernelClient) => c.renameDocByID("d", "t"), 1],
-			[
-				(c: SiYuanKernelClient) => c.insertBlock({ data: "x", parentID: "p" }),
-				1,
-			],
-			[
-				(c: SiYuanKernelClient) => c.appendBlock({ data: "x", parentID: "p" }),
-				1,
-			],
-			[(c: SiYuanKernelClient) => c.updateBlock({ id: "b1", data: "x" }), 1],
-			[(c: SiYuanKernelClient) => c.deleteBlock("b1"), 1],
-			[
-				(c: SiYuanKernelClient) =>
-					c.transact([{ doOperations: [{ action: "delete", id: "b1" }] }]),
-				1,
-			],
-			[(c: SiYuanKernelClient) => c.moveBlock({ id: "b1", parentID: "p" }), 1],
-			[
-				(c: SiYuanKernelClient) =>
-					c.createDocWithMarkdown({ notebook: "b", path: "/", markdown: "m" }),
-				1,
-			],
-			[(c: SiYuanKernelClient) => c.removeDocByID("d"), 1],
-			[(c: SiYuanKernelClient) => c.removeNotebook("nb"), 1],
-			[
-				(c: SiYuanKernelClient) =>
-					c.moveDocsByID({ fromIDs: ["a"], toID: "nb1" }),
-				1,
-			],
-		] as const) {
-			const { fn } = mockFetch(() => new Response("err", { status: 500 }));
-			await expect(call(client(fn))).rejects.toThrow(SiYuanApiError);
-			expect(fn).toHaveBeenCalledTimes(expected);
-		}
-	});
 });
 
 describe("endpoint surface", () => {
@@ -409,34 +373,9 @@ describe("endpoint surface", () => {
 		expect(calls[0]!.init.body).toBe(JSON.stringify({}));
 		expect(result.boxDocEnabled).toBe(false);
 		expect(result.notebooks[0]!.subFileCount).toBe(3);
-		// Rows missing the optional field still round-trip (pre-v3.7.3 kernels
-		// omit it).
+		// Rows missing the optional field still round-trip (kernels without
+		// box-doc omit it).
 		expect(result.notebooks[1]).toEqual({ id: "b2", name: "NB2" });
-	});
-
-	it("listNotebooks throws SiYuanApiError, not TypeError, when data carries no notebooks", async () => {
-		// The guarded unwrap treats a missing or null `notebooks` field on a
-		// code 0 success envelope as failure, surfacing it as a typed error,
-		// never an unguarded property chain.
-		const { fn } = mockFetch(() => okBody(null));
-		const err = await client(fn)
-			.listNotebooks()
-			.catch((e: unknown) => e);
-		expect(err).toBeInstanceOf(SiYuanApiError);
-		expect((err as SiYuanApiError).status).toBe(200);
-		expect((err as SiYuanApiError).code).toBeUndefined();
-		expect((err as SiYuanApiError).msg).toBe(
-			"envelope data carries no notebooks",
-		);
-		expect((err as SiYuanApiError).message).toContain(
-			"envelope data carries no notebooks",
-		);
-		// A nested null field is caught by the same guard.
-		const { fn: fnNull } = mockFetch(() => okBody({ notebooks: null }));
-		const errNull = await client(fnNull)
-			.listNotebooks()
-			.catch((e: unknown) => e);
-		expect(errNull).toBeInstanceOf(SiYuanApiError);
 	});
 
 	it("createNotebook posts { name } and unwraps data.notebook", async () => {
@@ -472,30 +411,38 @@ describe("endpoint surface", () => {
 	});
 
 	it.each([
-		["createNotebook", (c: SiYuanKernelClient) => c.createNotebook("NB")],
+		[
+			"listNotebooks",
+			(c: SiYuanKernelClient) => c.listNotebooks(),
+			"envelope data carries no notebooks",
+			{ notebooks: null },
+		],
+		[
+			"createNotebook",
+			(c: SiYuanKernelClient) => c.createNotebook("NB"),
+			"envelope data carries no notebook row",
+			{ notebook: null },
+		],
 		[
 			"createEncryptedNotebook",
 			(c: SiYuanKernelClient) => c.createEncryptedNotebook("NB", "pw"),
+			"envelope data carries no notebook row",
+			{ notebook: null },
 		],
 	] as const)(
-		"%s throws SiYuanApiError, not TypeError, when data carries no notebook",
-		async (_method, call) => {
-			// The guarded unwrap treats a missing or null `notebook` field on a
-			// code 0 success envelope as failure, surfacing it as a typed error,
-			// never an unguarded property chain.
+		"%s throws SiYuanApiError, not TypeError, when guarded data is missing",
+		async (_method, call, msg, nested) => {
+			// The guarded unwrap treats a missing or null field on a code 0
+			// success envelope as failure, never an unguarded property chain.
 			const { fn } = mockFetch(() => okBody(null));
 			const err = await call(client(fn)).catch((e: unknown) => e);
 			expect(err).toBeInstanceOf(SiYuanApiError);
 			expect((err as SiYuanApiError).status).toBe(200);
 			expect((err as SiYuanApiError).code).toBeUndefined();
-			expect((err as SiYuanApiError).msg).toBe(
-				"envelope data carries no notebook row",
-			);
-			expect((err as SiYuanApiError).message).toContain(
-				"envelope data carries no notebook row",
-			);
+			expect((err as SiYuanApiError).msg).toBe(msg);
+			expect((err as SiYuanApiError).message).toContain(msg);
 			// A nested null field is caught by the same guard.
-			const { fn: fnNull } = mockFetch(() => okBody({ notebook: null }));
+			const { fn: fnNull } = mockFetch(() => okBody(nested));
 			const errNull = await call(client(fnNull)).catch((e: unknown) => e);
 			expect(errNull).toBeInstanceOf(SiYuanApiError);
 		},

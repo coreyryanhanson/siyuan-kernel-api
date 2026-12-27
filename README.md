@@ -43,7 +43,7 @@ const children = await client.getChildBlocks("<block-id>");
 | Method | Kernel route | Notes |
 | --- | --- | --- |
 | `getVersion()` | `/api/system/version` | Raw version string |
-| `listNotebooks()` | `/api/notebook/lsNotebooks` | Returns `data`: `{ boxDocEnabled, notebooks }`. Rows carry `subFileCount` (absent on kernels older than v3.7.3), which is 0 unless the workspace's box-doc setting is on and the notebook is open (also 0 for an empty or unreadable notebook) |
+| `listNotebooks()` | `/api/notebook/lsNotebooks` | Returns `data`: `{ boxDocEnabled, notebooks }`. Rows carry `subFileCount` (optional — omitted by kernels without box-doc), which is 0 unless the workspace's box-doc setting is on and the notebook is open (also 0 for an empty or unreadable notebook) |
 | `createNotebook(name)` | `/api/notebook/createNotebook` | Returns the new notebook row (`id`, `closed`, …); an empty/whitespace name gets the kernel's default name |
 | `createEncryptedNotebook(name, password)` | `/api/notebook/createEncryptedNotebook` | The encrypted counterpart of `createNotebook`: returns the new notebook row, mounted and unlocked. Requires workspace encryption to already be enabled — check `getEncryptedNotebookStatus()` first. The password transits plaintext over HTTP |
 | `removeNotebook(id)` | `/api/notebook/removeNotebook` | Posts the id as `notebook`; a well-formed but unknown id is a silent success |
@@ -57,7 +57,7 @@ const children = await client.getChildBlocks("<block-id>");
 | `exportMarkdown(id)` | `/api/export/exportMdContent` | Doc as GFM markdown |
 | `getHPathByID(id)` | `/api/filetree/getHPathByID` | Hpath of the containing doc, from the live tree (fresh immediately after rename); the notebook name is not included; `/` for the box-doc virtual doc; unknown/invalid ids are kernel errors |
 | `getChildBlocks(id)` | `/api/block/getChildBlocks` | Children in document order |
-| `createDocWithMarkdown({notebook, path, markdown, parentID?, tags?})` | `/api/filetree/createDocWithMd` | Returns the new doc's ID |
+| `createDocWithMarkdown({notebook, path, markdown, parentID?, tags?})` | `/api/filetree/createDocWithMd` | Returns the new doc's ID. Rejection envelopes can carry a structured `data.reason` (`legacyPathUnsupported`, `pathAmbiguous`, or `indexUnavailable`, plus optional `cleanIDs`/`unsupportedIDs`), exposed on `SiYuanApiError.data` |
 | `insertBlock({data, nextID?, previousID?, parentID?})` | `/api/block/insertBlock` | |
 | `appendBlock({data, parentID})` | `/api/block/appendBlock` | |
 | `updateBlock({id, data, lockType?})` | `/api/block/updateBlock` | |
@@ -67,7 +67,7 @@ const children = await client.getChildBlocks("<block-id>");
 | `removeDocByID(id)` | `/api/filetree/removeDocByID` | |
 | `moveDocsByID({fromIDs, toID})` | `/api/filetree/moveDocsByID` | |
 | `transact(transactions)` | `/api/transactions` | Enqueues kernel transactions of block ops in array order. Each array element is its own atomic unit — the kernel commits and rolls them back independently, so pass a single element for all-or-nothing across ops. Never retried; the client stamps a strictly monotonic `reqId`. See `transact()`'s doc comment for the full contract — echo semantics, rejection phases, and the ≥32-op bulk path |
-| `listInvalidBlockRefs({page?, pageSize?})` | `/api/search/listInvalidBlockRefs` | Paginated; an out-of-range `page` rejects with `SiYuanApiError` (the kernel's pagination slice panics and recovery flushes an empty HTTP 200), and a page at the exact-multiple boundary resolves to an empty page object — the benign end-of-results signal |
+| `listInvalidBlockRefs({page?, pageSize?})` | `/api/search/listInvalidBlockRefs` | Paginated; an out-of-range `page` rejects with `SiYuanApiError` (the kernel's pagination slice panics and recovery answers HTTP 500 with a `code: -1` envelope, preserved after the read's single retry), and a page at the exact-multiple boundary resolves to an empty page object — the benign end-of-results signal |
 
 All requests are `POST` with JSON bodies. Content writes send `dataType: "markdown"` — the single-op endpoints panic into a silent no-op (`code: 0`, `data: null`) when the field is missing. The sole exception is `transact`: its ops carry no `dataType` at all, and op `data` is block DOM, never markdown.
 
@@ -94,12 +94,12 @@ import {
 | `SiYuanRateLimitError` | HTTP 429 from the kernel's per-IP auth throttle. Carries `retryAfterSeconds` (from `Retry-After`). A 429 can arrive with a *correct* token because the lock is per-IP, so it is a sibling of `SiYuanAuthError`, never a subclass. |
 | `SiYuanTimeoutError` | An attempt exceeded the per-attempt timeout. Carries `timeoutMs`. |
 | `SiYuanNetworkError` | `fetch` itself rejected (DNS, connection refused, …) |
-| `SiYuanApiError` | Any other non-2xx; a 2xx whose body is not a `code`/`msg`/`data` envelope with `code === 0`; or a 2xx success envelope whose guarded unwrap failed. Carries `status`; `code`/`msg` from a rejecting envelope, or the client's own `msg` with `code: undefined` when a guarded unwrap failed. |
+| `SiYuanApiError` | Any other non-2xx (the body's `code`/`msg`/`data` are preserved when it is a rejecting envelope; otherwise only `status` is set); a 2xx whose body is not a `code`/`msg`/`data` envelope with `code === 0`; or a 2xx success envelope whose guarded unwrap failed. Carries `status`; `code`/`msg`/`data` from a rejecting envelope, or the client's own `msg` with `code: undefined` when a guarded unwrap failed. |
 
 Retry policy, built in:
 
 - **Never retried:** 401/403/429. The kernel rate-locks IPs after repeated bad-token attempts, and a retry loop with a bad token locks the caller out entirely.
-- **Single retry, reads only:** network errors, timeouts, and 5xx on idempotent read endpoints. Writes are never retried.
+- **Single retry, reads only:** network errors, timeouts, and 5xx on idempotent read endpoints (including recovered kernel panics). Writes are never retried. Non-5xx responses are never retried; for any non-2xx response other than 401/403/429, a rejecting envelope keeps its `code`/`msg`/`data` when it surfaces.
 - **Every call carries a hard 30 s timeout** per attempt (native `fetch` waits forever by default).
 
 ## Scope notes
@@ -110,7 +110,7 @@ Retry policy, built in:
   - `/api/notebook/createEncryptedNotebook` — the per-run encrypted fixture lifecycle (create → `closeNotebook` → unlock → remove).
   - `/api/notebook/unlockAndOpenNotebook` — the recovery path out of the locked-box states the lifecycle doc comments describe.
   - `/api/notebook/getEncryptedNotebookStatus` — the precondition gate for `createEncryptedNotebook` (`enabled`) and the recovery-flow read for which encrypted boxes exist and which are locked.
-  - `/api/transactions` — the kernel's real multi-op transaction endpoint, the sync protocol of the frontend app. SiYuan's API reference names it internal and outside the public stability guarantee; its documentation and compatibility contract live here, in the census pin and the manual probe suite. Verified against kernel 3.8.8 — build on it only with a pinned kernel version. The client types the payload (`{ transactions, reqId }`) and does not interpret actions.
+  - `/api/transactions` — the kernel's real multi-op transaction endpoint, the sync protocol of the frontend app. SiYuan's API reference names it internal and outside the public stability guarantee; its contract lives in `transact()`'s doc comment and the manual probe suite. Verified against kernel 3.9.1 — build on it only with a pinned kernel version. The client types the payload (`{ transactions, reqId }`) and does not interpret actions. An execution-phase rejection still acks success but rolls the batch back, restoring the document source and blocktree synchronously and queuing SQL convergence, so retried operations see intact identities.
 
   The three encrypted routes require a kernel that ships them: on an older kernel the call surfaces as `SiYuanApiError`, with no promised transport shape.
 

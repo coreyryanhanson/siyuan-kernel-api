@@ -9,13 +9,21 @@ export const BASE_URL = process.env.SIYUAN_BASE_URL ?? "";
 export const TOKEN = process.env.SIYUAN_API_TOKEN ?? "";
 
 /** Test constant, not a client constant — the client ships no pinned version. */
-export const EXPECTED_VERSION = "3.8.8";
+export const EXPECTED_VERSION = "3.9.1";
 
 /** Kernel indexes may lag raw writes; bounded wait before giving up. */
 const INDEX_WAIT_MS = 30_000;
 
 export const sleep = (ms: number) =>
 	new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Quote a fixture identifier as a SQL string literal — the kernel route has
+ * no bind parameters.
+ */
+export function sqlString(value: string): string {
+	return `'${value.replaceAll("'", "''")}'`;
+}
 
 /** Poll until `done` holds; throws once the index-wait budget is spent. */
 export async function waitFor<T>(
@@ -29,9 +37,38 @@ export async function waitFor<T>(
 		value = await probe();
 	}
 	if (!done(value)) {
-		throw new Error(`waitFor timed out after ${INDEX_WAIT_MS}ms`);
+		const summary = (JSON.stringify(value) ?? String(value)).slice(0, 200);
+		throw new Error(
+			`waitFor timed out after ${INDEX_WAIT_MS}ms (last: ${summary})`,
+		);
 	}
 	return value;
+}
+
+/**
+ * Wait for a freshly created notebook's document metadata index to reach
+ * `ready`; doc creation returns `indexUnavailable` while it is `building`.
+ *
+ * Reads `/api/notebook/getNotebookConf` raw (the route is deliberately off
+ * the client surface). Requires an admin-role request: `documentCapabilities`
+ * is omitted for other roles (API-token auth grants administrator).
+ */
+export async function waitNotebookReady(notebook: string): Promise<void> {
+	await waitFor(
+		async () => {
+			const res = await rawPost("/api/notebook/getNotebookConf", { notebook });
+			const body = (await res.json()) as {
+				code: number;
+				data?: {
+					documentCapabilities?: { indexState?: string };
+				};
+			};
+			return body.code === 0
+				? body.data?.documentCapabilities?.indexState
+				: "error";
+		},
+		(state) => state === "ready",
+	);
 }
 
 /**

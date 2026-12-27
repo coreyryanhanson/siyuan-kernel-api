@@ -7,24 +7,13 @@ describe("SiYuanKernelClient constructor", () => {
 		expect(SiYuanKernelClient).toBe(ClientClass);
 	});
 
-	it("rejects empty baseUrl", () => {
-		expect(() => new SiYuanKernelClient("", "token")).toThrow(TypeError);
-	});
-
-	it("rejects whitespace-only baseUrl", () => {
-		expect(() => new SiYuanKernelClient("   ", "token")).toThrow(TypeError);
-	});
-
-	it("rejects empty token", () => {
-		expect(() => new SiYuanKernelClient("http://127.0.0.1:6806", "")).toThrow(
-			TypeError,
-		);
-	});
-
-	it("rejects whitespace-only token", () => {
-		expect(() => new SiYuanKernelClient("http://127.0.0.1:6806", "  ")).toThrow(
-			TypeError,
-		);
+	it.each([
+		["empty baseUrl", "", "token"],
+		["whitespace-only baseUrl", "   ", "token"],
+		["empty token", "http://127.0.0.1:6806", ""],
+		["whitespace-only token", "http://127.0.0.1:6806", "  "],
+	] as const)("rejects %s", (_label, baseUrl, token) => {
+		expect(() => new SiYuanKernelClient(baseUrl, token)).toThrow(TypeError);
 	});
 
 	it("accepts valid inputs and trims them", () => {
