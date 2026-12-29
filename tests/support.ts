@@ -5,6 +5,8 @@
  * publish tarball, so this file must never be imported from production code.
  */
 
+import type { SiYuanKernelClient } from "../client.js";
+import { SiYuanRateLimitError } from "../errors.js";
 import type { NotebookConfData } from "../types.js";
 
 export const BASE_URL = process.env.SIYUAN_BASE_URL ?? "";
@@ -70,6 +72,26 @@ export async function waitNotebookReady(notebook: string): Promise<void> {
 		},
 		(state) => state === "ready",
 	);
+}
+
+/**
+ * Fail fast when a previous run's throttle lock is still held. Calls
+ * `listNotebooks()` — a guarded endpoint; `/api/system/version` is
+ * unauthenticated and never 429s.
+ */
+export async function assertNoResidualThrottleLock(
+	client: SiYuanKernelClient,
+): Promise<void> {
+	try {
+		await client.listNotebooks();
+	} catch (err) {
+		if (err instanceof SiYuanRateLimitError) {
+			throw new Error(
+				"Throttle lock still held from a previous run (self-heals in ≤15 min); rerun later.",
+			);
+		}
+		throw err;
+	}
 }
 
 /**

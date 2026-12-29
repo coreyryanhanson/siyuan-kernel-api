@@ -457,11 +457,6 @@ describe("endpoint surface", () => {
 		},
 	);
 
-	it("listInvalidBlockRefs resolves null when a success envelope carries null data", async () => {
-		const { fn } = mockFetch(() => okBody(null));
-		await expect(client(fn).listInvalidBlockRefs()).resolves.toBeNull();
-	});
-
 	it("insertBlock/updateBlock pass through their optional fields when set", async () => {
 		const { fn, calls } = mockFetch(() => okBody([]));
 		await client(fn).insertBlock({
@@ -470,7 +465,7 @@ describe("endpoint surface", () => {
 			nextID: "n1",
 			previousID: "pr1",
 		});
-		await client(fn).updateBlock({ id: "blk", data: "y", lockType: "single" });
+		await client(fn).updateBlock({ id: "blk", data: "y", lockType: true });
 		expect(JSON.parse(calls[0]!.init.body as string)).toEqual({
 			data: "x",
 			parentID: "p1",
@@ -481,7 +476,7 @@ describe("endpoint surface", () => {
 		expect(JSON.parse(calls[1]!.init.body as string)).toEqual({
 			id: "blk",
 			data: "y",
-			lockType: "single",
+			lockType: true,
 			dataType: "markdown",
 		});
 	});

@@ -31,6 +31,7 @@ import type {
 } from "../types.js";
 import { expectRejects } from "./helpers.js";
 import {
+	assertNoResidualThrottleLock,
 	BASE_URL,
 	EXPECTED_VERSION,
 	TOKEN,
@@ -168,23 +169,7 @@ describe.skipIf(!CONFIGURED)(
 
 		beforeAll(async () => {
 			client = new SiYuanKernelClient(BASE_URL, TOKEN);
-
-			// Residual-lock diagnostic: a 429 here means a previous run's
-			// throttle lock is still held (the throttle pin's abort path) —
-			// stop instead of running the kernel-dependent cases into the lock.
-			// Must be a guarded endpoint: /api/system/version is
-			// unauthenticated, so it never 429s and
-			// never touches the throttle counter.
-			try {
-				await client.listNotebooks();
-			} catch (err) {
-				if (err instanceof SiYuanRateLimitError) {
-					throw new Error(
-						"Throttle lock still held from a previous run (self-heals in ≤15 min); rerun later.",
-					);
-				}
-				throw err;
-			}
+			await assertNoResidualThrottleLock(client);
 			const version = await client.getVersion();
 			expect(version).toBe(EXPECTED_VERSION);
 
@@ -707,14 +692,14 @@ describe.skipIf(!CONFIGURED)(
 				await client.deleteBlock(String(targetBlockId));
 
 				// The endpoint scans every notebook — assert contains, not counts.
-				const mentionsHolder = (r: SearchResult | null) =>
-					r !== null && r.blocks.some((b) => b.content.includes(holderMarker));
+				const mentionsHolder = (r: SearchResult) =>
+					r.blocks.some((b) => b.content.includes(holderMarker));
 				const page = await waitFor(
 					() => client.listInvalidBlockRefs(),
 					mentionsHolder,
 				);
 				expect(mentionsHolder(page)).toBe(true);
-				const row = page!.blocks.find((b) => b.content.includes(holderMarker));
+				const row = page.blocks.find((b) => b.content.includes(holderMarker));
 				expect(typeof row?.content).toBe("string");
 				expect(typeof row?.updated).toBe("string");
 

@@ -37,8 +37,8 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SiYuanKernelClient } from "../client.js";
-import { SiYuanRateLimitError } from "../errors.js";
 import {
+	assertNoResidualThrottleLock,
 	BASE_URL,
 	EXPECTED_VERSION,
 	TOKEN,
@@ -126,9 +126,9 @@ describe.skipIf(!CONFIGURED)(
 			const walk = await client.getChildBlocks(docId);
 			const ids = new Map<string, string>();
 			for (const child of walk) {
-				const content = String(child.content ?? "").trim();
+				const content = (child.content ?? "").trim();
 				if (content.startsWith("txprobe-")) {
-					ids.set(content, child.id as string);
+					ids.set(content, child.id);
 				}
 			}
 			expect(ids.size).toBe(n);
@@ -154,7 +154,7 @@ describe.skipIf(!CONFIGURED)(
 		const childIds = async (docId: string) =>
 			(await client.getChildBlocks(docId))
 				.filter((b) => b.type === "p")
-				.map((b) => b.id as string);
+				.map((b) => b.id);
 
 		// --- probe instruments (raw; routes off the client surface) ---------
 		/**
@@ -194,19 +194,7 @@ describe.skipIf(!CONFIGURED)(
 
 		beforeAll(async () => {
 			client = new SiYuanKernelClient(BASE_URL, TOKEN);
-
-			// Residual-lock diagnostic: a 429 here means a previous run's
-			// throttle lock is still held — stop instead of running into it.
-			try {
-				await client.listNotebooks();
-			} catch (err) {
-				if (err instanceof SiYuanRateLimitError) {
-					throw new Error(
-						"Throttle lock still held from a previous run (self-heals in ≤15 min); rerun later.",
-					);
-				}
-				throw err;
-			}
+			await assertNoResidualThrottleLock(client);
 			expect(await client.getVersion()).toBe(EXPECTED_VERSION);
 
 			// Pre-clean stray probe notebooks from earlier failed runs.

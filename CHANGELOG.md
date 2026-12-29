@@ -6,6 +6,12 @@
 
 - **Node floor raised to 22.22.1** — Node 20 is past end of life (April 2026),
   and the dev toolchain requires 22.22.1.
+- `updateBlock()`'s optional `lockType` is now `boolean` (was `string`); the
+  kernel's request decoder rejects strings.
+- `listInvalidBlockRefs()` now returns `SearchResult` (was
+  `SearchResult | null`); a successful kernel response is always a page object.
+- `ChildBlock` is now a typed row (`id`, `type`, optional `subType`/`content`/
+  `markdown`) instead of a bare `Record<string, unknown>`.
 
 ### Added
 

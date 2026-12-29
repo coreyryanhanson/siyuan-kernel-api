@@ -3,11 +3,13 @@ import { SiYuanKernelClient } from "../client.js";
 import { client, mockFetch, successEnvelope } from "./helpers.js";
 
 /**
- * The public client surface, pinned. Every public client method invocation
- * is authenticated kernel contact — downstream consumers rely on that. A
- * method may join this list only after its route's kernel-side auth posture is
- * verified: adding a method to the class without updating this list fails
- * the census, and the per-method table below forces the same conscious pass.
+ * The public client surface, pinned. Every public client method except
+ * `getVersion()` (a public route) targets an authenticated kernel route —
+ * downstream consumers rely on that, and the client sends the token header
+ * on all calls. A method may join this list only after its route's
+ * kernel-side auth posture is verified: adding a method to the class without
+ * updating this list fails the census, and the per-method table below forces
+ * the same conscious pass.
  */
 const PINNED_PUBLIC_METHODS = [
 	"appendBlock",

@@ -336,8 +336,8 @@ export class SiYuanKernelClient {
 	async listInvalidBlockRefs(params?: {
 		page?: number;
 		pageSize?: number;
-	}): Promise<SearchResult | null> {
-		return this.read<SearchResult | null>("/api/search/listInvalidBlockRefs", {
+	}): Promise<SearchResult> {
+		return this.read<SearchResult>("/api/search/listInvalidBlockRefs", {
 			page: params?.page,
 			pageSize: params?.pageSize,
 		});
@@ -523,7 +523,7 @@ export class SiYuanKernelClient {
 	async updateBlock(params: {
 		id: string;
 		data: string;
-		lockType?: string;
+		lockType?: boolean;
 	}): Promise<BlockTransaction[]> {
 		return this.write<BlockTransaction[]>(
 			"/api/block/updateBlock",
@@ -589,14 +589,15 @@ export class SiYuanKernelClient {
 	 * its "Abnormal State" dialog. Rollback restores the document source and
 	 * its blocktree index synchronously and queues SQL convergence to the
 	 * restored tree, so retried operations see intact identities; SQL-index
-	 * reads remain asynchronous. Other rejections throw as plain
-	 * `SiYuanApiError`s (`code: -1` envelopes): an unbooted kernel, an
-	 * unparseable or empty payload, failed flashcard validation, an
-	 * encrypted-box lease rejection, a template-plan attach error, or a
-	 * post-commit echo-marshalling failure. At ≥32 ops, a delete/insert
-	 * transaction takes a whole-tree bulk path where one unresolvable id
-	 * no-ops the entire transaction behind the success ack — chunk large
-	 * deletes.
+	 * reads remain asynchronous. A `setDocTitle` revision conflict returns
+	 * HTTP 200 with `code: -409` (not `-1`) — keep the draft and re-read the
+	 * title. Other rejections throw as plain `SiYuanApiError`s (`code: -1`
+	 * envelopes): an unbooted kernel, an unparseable or empty payload, failed
+	 * flashcard validation, an encrypted-box lease rejection, a template-plan
+	 * attach error, or a post-commit echo-marshalling failure. At ≥32 ops, a
+	 * delete/insert transaction takes a whole-tree bulk path where one
+	 * unresolvable id no-ops the entire transaction behind the success ack —
+	 * chunk large deletes.
 	 *
 	 * Batching constraints: a transaction whose `doOperations` is empty is a
 	 * silent no-op; a `convertList` op must be the only op of the only

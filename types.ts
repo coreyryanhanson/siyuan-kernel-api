@@ -98,7 +98,13 @@ export type EncryptedBoxStatus = {
 } & Record<string, unknown>;
 
 /** Row of `/api/block/getChildBlocks`. */
-export type ChildBlock = Record<string, unknown>;
+export type ChildBlock = {
+	id: string;
+	type: string;
+	subType?: string;
+	content?: string;
+	markdown?: string;
+} & Record<string, unknown>;
 
 /**
  * One operation of a `/api/transactions` batch (kernel
