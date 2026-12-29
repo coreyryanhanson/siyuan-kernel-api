@@ -5,6 +5,8 @@
  * publish tarball, so this file must never be imported from production code.
  */
 
+import type { NotebookConfData } from "../types.js";
+
 export const BASE_URL = process.env.SIYUAN_BASE_URL ?? "";
 export const TOKEN = process.env.SIYUAN_API_TOKEN ?? "";
 
@@ -49,9 +51,10 @@ export async function waitFor<T>(
  * Wait for a freshly created notebook's document metadata index to reach
  * `ready`; doc creation returns `indexUnavailable` while it is `building`.
  *
- * Reads `/api/notebook/getNotebookConf` raw (the route is deliberately off
- * the client surface). Requires an admin-role request: `documentCapabilities`
- * is omitted for other roles (API-token auth grants administrator).
+ * Reads `/api/notebook/getNotebookConf` raw to keep fixture setup isolated from
+ * the client under test. Requires an admin-role request:
+ * `documentCapabilities` is omitted for other roles (API-token auth grants
+ * administrator).
  */
 export async function waitNotebookReady(notebook: string): Promise<void> {
 	await waitFor(
@@ -59,9 +62,7 @@ export async function waitNotebookReady(notebook: string): Promise<void> {
 			const res = await rawPost("/api/notebook/getNotebookConf", { notebook });
 			const body = (await res.json()) as {
 				code: number;
-				data?: {
-					documentCapabilities?: { indexState?: string };
-				};
+				data?: NotebookConfData;
 			};
 			return body.code === 0
 				? body.data?.documentCapabilities?.indexState

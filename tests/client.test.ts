@@ -482,6 +482,65 @@ describe("endpoint surface", () => {
 	});
 });
 
+describe("createDocByParent", () => {
+	const created = {
+		id: "20240101000001-hijklmn",
+		document: {
+			notebook: "nb1",
+			id: "20240101000001-hijklmn",
+			parentID: null,
+			path: "/20240101000001-hijklmn.sy",
+			title: { format: "plain", text: "Title", empty: false },
+			segments: [{ id: "20240101000001-hijklmn", text: "Title", empty: false }],
+			depth: 1,
+			displayPath: "/Title",
+			revision: "rev-1",
+		},
+	};
+
+	const params = {
+		notebook: "nb1",
+		parentID: null as string | null,
+		id: "20240101000001-hijklmn",
+		title: { format: "plain" as const, text: "Title" },
+		markdown: "body",
+	};
+
+	it.each([
+		{
+			label: "root",
+			params: {
+				...params,
+				title: { format: "plain" as const, text: "Title", extra: true },
+				dataType: "markdown",
+				extra: true,
+			},
+		},
+		{
+			label: "nested",
+			params: {
+				...params,
+				parentID: "20240101000000-parent1",
+				title: { format: "plain" as const, text: "Child Title" },
+			},
+		},
+	])(
+		"$label create sends exactly the five keys and strips unknown fields",
+		async ({ params: input }) => {
+			const { fn, calls } = mockFetch(() => okBody(created));
+			const result = await client(fn).createDocByParent(input);
+			expect(JSON.parse(calls[0]!.init.body as string)).toEqual({
+				notebook: input.notebook,
+				parentID: input.parentID,
+				id: input.id,
+				title: { format: input.title.format, text: input.title.text },
+				markdown: input.markdown,
+			});
+			expect(result).toEqual(created);
+		},
+	);
+});
+
 describe("transact", () => {
 	const batch: [Transaction, ...Transaction[]] = [
 		{ doOperations: [{ action: "delete", id: "blk-1" }] },

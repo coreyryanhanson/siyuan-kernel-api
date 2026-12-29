@@ -25,6 +25,28 @@ export type NotebookInfo = {
 	subFileCount?: number;
 } & Record<string, unknown>;
 
+/** `data` of `/api/notebook/getNotebookConf`. */
+export type NotebookConfData = {
+	box: string;
+	name: string;
+	/** Nullable in the kernel schema. */
+	conf: Record<string, unknown> | null;
+	/** Admin-only; omitted from non-admin responses. */
+	documentCapabilities?: DocumentCapabilities;
+} & Record<string, unknown>;
+
+/** Capability block on `NotebookConfData`. */
+export type DocumentCapabilities = {
+	structuredPaths: boolean;
+	/** True only when `indexState` is `ready`. */
+	literalSlash: boolean;
+	/** Kernel-advertised title formats. */
+	titleFormats: string[];
+	indexState: "missing" | "building" | "ready" | "error";
+	/** Opaque capability-declaration revision. */
+	revision: string;
+} & Record<string, unknown>;
+
 /** `data` of `/api/notebook/lsNotebooks`. */
 export type NotebookList = {
 	/**
@@ -106,6 +128,78 @@ export type Transaction = {
 export type ExportMarkdownResult = {
 	hPath: string;
 	content: string;
+} & Record<string, unknown>;
+
+/** Title format in `DocumentTitle`. */
+export type DocumentTitleFormat = "plain" | "inline-ast";
+
+/** Title projection on a `DocumentPath`. */
+export type DocumentTitle = {
+	format: DocumentTitleFormat;
+	text: string;
+	empty: boolean;
+} & Record<string, unknown>;
+
+/** One segment in a `DocumentPath`. */
+export type DocumentPathSegment = {
+	id: string;
+	text: string;
+	empty: boolean;
+} & Record<string, unknown>;
+
+/** Full addressing projection the kernel returns for a created document. */
+export type DocumentPath = {
+	notebook: string;
+	id: string;
+	parentID: string | null;
+	path: string;
+	title: DocumentTitle;
+	/** Address segments from root to this document; always an array. */
+	segments: DocumentPathSegment[];
+	depth: number;
+	displayPath: string;
+	revision: string;
+} & Record<string, unknown>;
+
+/** `data` of `/api/filetree/createDocByParent` on success. */
+export type CreatedDocumentData = {
+	id: string;
+	document: DocumentPath;
+} & Record<string, unknown>;
+
+/**
+ * Why document creation failed. `documentIDConflict` is workspace-wide (an
+ * existing ID in any box, or an ID equal to the notebook ID).
+ * `unsupportedTitleFormat` is in the kernel enum but unreachable through the
+ * `"plain"` title format this client exposes.
+ */
+export type DocumentCreateReason =
+	| "invalidTitle"
+	| "parentUnavailable"
+	| "planChanged"
+	| "documentIDConflict"
+	| "indexUnavailable"
+	| "unsupportedTitleFormat"
+	| "writeFailed";
+
+/** `committed` means the document exists and carries the failure's `id`. */
+export type DocumentCreateCommitState = "none" | "committed" | "unknown";
+
+/**
+ * Structured rejection payload on `SiYuanApiError.data` for document-create
+ * failures; other rejections may carry serialized `null` or `CheckReadonly`
+ * `{ closeTimeout }` data instead, so callers must narrow defensively.
+ * `writeFailed` can occur in any `commitState`, which is the phase signal.
+ */
+export type DocumentCreateFailure = {
+	reason: DocumentCreateReason;
+	commitState: DocumentCreateCommitState;
+	/** Optional per the kernel's omitempty; committed failures carry the committed document id. */
+	id?: string;
+	/** Last attempted phase; known values: `validate`, `source`, `sort`, `template`. */
+	stage: string;
+	/** Phases known complete, e.g. `[]`, `["source"]`, `["source", "sort"]`; always an array. */
+	completed: string[];
 } & Record<string, unknown>;
 
 /**

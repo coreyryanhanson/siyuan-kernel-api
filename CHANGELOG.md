@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- `createDocByParent(params)` — `/api/filetree/createDocByParent`: ID-addressed
+  document creation with an exact five-key request body (always serializes the
+  required nullable `parentID`, sends no `dataType` or unknown fields),
+  `{ id, document }` response typing, and exported `DocumentPath` /
+  `DocumentCreateFailure` shapes.
+- `getNotebookConf(id)` — `/api/notebook/getNotebookConf` with typed
+  `NotebookConfData` / `DocumentCapabilities` (`documentCapabilities` is
+  admin-only).
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

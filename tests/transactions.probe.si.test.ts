@@ -25,8 +25,8 @@
  * reads use the client except three raw probe instruments whose routes are
  * deliberately absent from its surface: `getBlockKramdown` (by-id resolution
  * through the blocktree index), `undoState`, and `flushTransaction`. Fixture
- * readiness uses the raw `getNotebookConf` helper in `support.ts` (also off
- * the client surface). No drain runs before a synchronous post-ack
+ * readiness uses the raw `getNotebookConf` helper in `support.ts`, keeping
+ * fixture setup isolated from the client. No drain runs before a synchronous post-ack
  * assertion; direct visibility of source/blocktree state after the ack is
  * itself part of what is pinned. The SQL convergence assertion explicitly
  * drains first because SQL-index reads are documented as asynchronous.

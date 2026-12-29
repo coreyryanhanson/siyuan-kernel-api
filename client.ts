@@ -8,8 +8,10 @@ import {
 import type {
 	BlockTransaction,
 	ChildBlock,
+	CreatedDocumentData,
 	EncryptedNotebookStatus,
 	ExportMarkdownResult,
+	NotebookConfData,
 	NotebookInfo,
 	NotebookList,
 	SearchResult,
@@ -255,6 +257,19 @@ export class SiYuanKernelClient {
 	}
 
 	/**
+	 * `/api/notebook/getNotebookConf` — posts the subject as `notebook`.
+	 *
+	 * Invalid/missing notebooks, hidden notebooks in reader contexts, and
+	 * encrypted-box lease failures reject with the ordinary `code: -1` envelope
+	 * (`SiYuanApiError`).
+	 */
+	async getNotebookConf(id: string): Promise<NotebookConfData> {
+		return this.read<NotebookConfData>("/api/notebook/getNotebookConf", {
+			notebook: id,
+		});
+	}
+
+	/**
 	 * `/api/query/sql` — sends `mode: "readonly"` hardcoded: it is the only
 	 * mode the kernel validates for read-only safety (mode "" gets only a
 	 * single-statement check and still permits writes), and the modes without
@@ -378,6 +393,44 @@ export class SiYuanKernelClient {
 			markdown: params.markdown,
 			parentID: params.parentID,
 			tags: params.tags,
+		});
+	}
+
+	/**
+	 * `/api/filetree/createDocByParent` — ID-addressed document creation.
+	 *
+	 * `id` is the new document's ID, which the caller must mint and pass,
+	 * shaped `YYYYMMDDHHMMSS-xxxxxxx` (kernel-validated NodeID pattern). It is
+	 * not an operation subject; the client forwards it verbatim and never
+	 * synthesizes or defaults it. `parentID` is required and
+	 * nullable: root creation must serialize literal `"parentID": null`
+	 * (omitting the key fails strict decoding). The body is always built from the
+	 * five required keys; unknown fields — including `dataType` — are rejected by
+	 * the kernel's strict decoder and never sent.
+	 *
+	 * Success returns `{ id, document }` with the kernel's full `DocumentPath`
+	 * projection. Writes are never retried; rejection envelopes preserve
+	 * `code`/`msg`/`data` on `SiYuanApiError`. `data` is a structured
+	 * `DocumentCreateFailure`, serialized `null` for bare handler errors, or the
+	 * `CheckReadonly` middleware payload `{ closeTimeout }`; callers must narrow
+	 * defensively. Non-admin HTTP 403 surfaces as `SiYuanAuthError`.
+	 */
+	async createDocByParent(params: {
+		notebook: string;
+		parentID: string | null;
+		id: string;
+		title: { format: "plain"; text: string };
+		markdown: string;
+	}): Promise<CreatedDocumentData> {
+		return this.write<CreatedDocumentData>("/api/filetree/createDocByParent", {
+			notebook: params.notebook,
+			parentID: params.parentID,
+			id: params.id,
+			title: {
+				format: params.title.format,
+				text: params.title.text,
+			},
+			markdown: params.markdown,
 		});
 	}
 

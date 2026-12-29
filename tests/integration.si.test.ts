@@ -24,7 +24,11 @@ import {
 	SiYuanAuthError,
 	SiYuanRateLimitError,
 } from "../errors.js";
-import type { SearchResult } from "../types.js";
+import type {
+	DocumentCreateFailure,
+	DocumentCreateReason,
+	SearchResult,
+} from "../types.js";
 import { expectRejects } from "./helpers.js";
 import {
 	BASE_URL,
@@ -122,6 +126,7 @@ describe.skipIf(!CONFIGURED)(
 	() => {
 		let client: SiYuanKernelClient;
 		const ts = Date.now();
+		const fixtureAName = `pi-kb-test-fixture-a-${ts}`;
 		const seedMarker = `pikb-seed-${ts}`;
 		let fixtureABox = "";
 		let fixtureBBox = "";
@@ -132,6 +137,34 @@ describe.skipIf(!CONFIGURED)(
 		// Same for the encrypted fixture. A mid-case failure after the
 		// create leaves it in whatever lock state the case had reached.
 		let encryptedBox = "";
+		const idStamp = new Date(ts).toISOString().replace(/\D/g, "").slice(0, 14);
+		let createDocIdSeq = 0;
+		const nextCreateDocId = () =>
+			`${idStamp}-${(++createDocIdSeq).toString(36).padStart(7, "0")}`;
+		const removeDocQuietly = async (id: string) => {
+			try {
+				await client.removeDocByID(id);
+			} catch (err) {
+				console.warn(`fixture doc cleanup failed for ${id}:`, err);
+			}
+		};
+		const expectCreateFailure = async (
+			params: { parentID: string | null; id: string; title: string },
+			reason: DocumentCreateReason,
+		) => {
+			const err = await expectRejects(
+				client.createDocByParent({
+					notebook: fixtureABox,
+					parentID: params.parentID,
+					id: params.id,
+					title: { format: "plain", text: params.title },
+					markdown: "",
+				}),
+				SiYuanApiError,
+				{ code: -1 },
+			);
+			expect(err.data).toMatchObject({ reason, commitState: "none" });
+		};
 
 		beforeAll(async () => {
 			client = new SiYuanKernelClient(BASE_URL, TOKEN);
@@ -158,7 +191,7 @@ describe.skipIf(!CONFIGURED)(
 			// Fixtures via documented endpoints, raw — not through the client.
 			// Fixture-b satisfies the two-notebook policy (search pinning needs a
 			// second box to prove path narrowing); no case asserts against it.
-			fixtureABox = await rawCreateNotebook(`pi-kb-test-fixture-a-${ts}`);
+			fixtureABox = await rawCreateNotebook(fixtureAName);
 			fixtureBBox = await rawCreateNotebook(`pi-kb-test-fixture-b-${ts}`);
 			await waitNotebookReady(fixtureABox);
 
@@ -318,6 +351,245 @@ describe.skipIf(!CONFIGURED)(
 				await expectRejects(
 					client.getHPathByID("99999999999999-zzzzzzz"),
 					SiYuanApiError,
+				);
+			},
+		);
+
+		it(
+			"createDocByParent: root and nested creation, duplicate titles accepted",
+			{ timeout: 60_000 },
+			async () => {
+				const parentId = nextCreateDocId();
+				const parentTitle = `pikb-parent-${ts}`;
+				const parentMarker = `pikb-parent-body-${ts}`;
+				const childIds: string[] = [];
+				let parentCreated = false;
+				try {
+					const root = await client.createDocByParent({
+						notebook: fixtureABox,
+						parentID: null,
+						id: parentId,
+						title: { format: "plain", text: parentTitle },
+						markdown: `${parentMarker}\n`,
+					});
+					parentCreated = true;
+					expect(root.id).toBe(parentId);
+					expect(root.document).toMatchObject({
+						notebook: fixtureABox,
+						id: parentId,
+						parentID: null,
+						depth: 1,
+						title: { format: "plain", text: parentTitle, empty: false },
+						displayPath: `/${parentTitle}`,
+					});
+					expect(root.document.segments).toEqual([
+						{ id: parentId, text: parentTitle, empty: false },
+					]);
+					expect(typeof root.document.revision).toBe("string");
+					expect(root.document.revision).not.toBe("");
+					await expect(client.getHPathByID(parentId)).resolves.toBe(
+						`/${parentTitle}`,
+					);
+					const exported = await client.exportMarkdown(parentId);
+					expect(exported.content).toContain(parentMarker);
+
+					const childTitle = `pikb-child-${ts}`;
+					const childAId = nextCreateDocId();
+					const childA = await client.createDocByParent({
+						notebook: fixtureABox,
+						parentID: parentId,
+						id: childAId,
+						title: { format: "plain", text: childTitle },
+						markdown: `child a ${ts}\n`,
+					});
+					childIds.push(childAId);
+					expect(childA.id).toBe(childAId);
+					expect(childA.document.parentID).toBe(parentId);
+					expect(childA.document.depth).toBe(2);
+					expect(childA.document.displayPath).toBe(
+						`/${parentTitle}/${childTitle}`,
+					);
+					expect(childA.document.segments.map((segment) => segment.id)).toEqual(
+						[parentId, childAId],
+					);
+					await expect(client.getHPathByID(childAId)).resolves.toBe(
+						`/${parentTitle}/${childTitle}`,
+					);
+
+					// Duplicate titles under the same parent are accepted.
+					const childBId = nextCreateDocId();
+					const childB = await client.createDocByParent({
+						notebook: fixtureABox,
+						parentID: parentId,
+						id: childBId,
+						title: { format: "plain", text: childTitle },
+						markdown: `child b ${ts}\n`,
+					});
+					childIds.push(childBId);
+					expect(childB.id).toBe(childBId);
+					expect(childB.document.displayPath).toBe(childA.document.displayPath);
+				} finally {
+					for (const childId of childIds.reverse()) {
+						await removeDocQuietly(childId);
+					}
+					if (parentCreated) await removeDocQuietly(parentId);
+				}
+			},
+		);
+
+		it(
+			"createDocByParent: structured failures preserve code -1 payloads",
+			{ timeout: 60_000 },
+			async () => {
+				// Readiness precedes conflict/parent checks and can lag prior writes.
+				await waitNotebookReady(fixtureABox);
+
+				// Duplicate existing document ID.
+				await expectCreateFailure(
+					{
+						parentID: null,
+						id: seedDocId,
+						title: `pikb-conflict-${ts}`,
+					},
+					"documentIDConflict",
+				);
+
+				// Caller-supplied ID equal to the notebook ID is also a conflict.
+				await expectCreateFailure(
+					{
+						parentID: null,
+						id: fixtureABox,
+						title: `pikb-conflict-nb-${ts}`,
+					},
+					"documentIDConflict",
+				);
+
+				// Valid-pattern unknown parent in the same notebook.
+				await expectCreateFailure(
+					{
+						parentID: "20000101000000-zzzzzzz",
+						id: nextCreateDocId(),
+						title: `pikb-missing-parent-${ts}`,
+					},
+					"parentUnavailable",
+				);
+
+				// Plain-title validation rejects a bare dot without stripping.
+				await expectCreateFailure(
+					{
+						parentID: null,
+						id: nextCreateDocId(),
+						title: ".",
+					},
+					"invalidTitle",
+				);
+			},
+		);
+
+		it(
+			"createDocByParent: bare rejection and committed template failure cleanup",
+			{ timeout: 60_000 },
+			async () => {
+				await waitNotebookReady(fixtureABox);
+
+				// Handler-level invalid ID rejection carries literal null data.
+				await expectRejects(
+					client.createDocByParent({
+						notebook: fixtureABox,
+						parentID: null,
+						id: "not-a-node-id",
+						title: { format: "plain", text: `pikb-invalid-id-${ts}` },
+						markdown: "",
+					}),
+					SiYuanApiError,
+					{ code: -1, data: null },
+				);
+
+				// Omitting the required parentID key fails strict decoding.
+				const omittedRes = await rawPost("/api/filetree/createDocByParent", {
+					notebook: fixtureABox,
+					id: nextCreateDocId(),
+					title: { format: "plain", text: `pikb-omitted-parent-${ts}` },
+					markdown: "",
+				});
+				const omittedBody = (await omittedRes.json()) as {
+					code: number;
+					data?: unknown;
+				};
+				expect(omittedBody.code).toBe(-1);
+				expect(omittedBody.data).toBeNull();
+
+				const candidateId = nextCreateDocId();
+				try {
+					const res = await rawPost("/api/filetree/createDocByParent", {
+						notebook: fixtureABox,
+						parentID: null,
+						id: candidateId,
+						title: {
+							format: "plain",
+							text: `pikb-template-fail-${ts}`,
+						},
+						markdown: "",
+						docCreateTemplatePath: `pikb-missing-template-${ts}.md`,
+					});
+					const body = (await res.json()) as {
+						code: number;
+						data?: unknown;
+						msg?: string;
+					};
+					const failure = body.data as DocumentCreateFailure | null;
+					const id = failure?.id;
+					expect(typeof id).toBe("string");
+					if (typeof id !== "string") {
+						throw new Error(
+							`template failure returned no committed id: ${JSON.stringify(body)}`,
+						);
+					}
+					expect(body.code).toBe(-1);
+					expect(failure).toMatchObject({
+						reason: "writeFailed",
+						commitState: "committed",
+						id: candidateId,
+						stage: "template",
+						completed: ["source", "sort"],
+					});
+				} finally {
+					await removeDocQuietly(candidateId);
+				}
+			},
+		);
+
+		it(
+			"getNotebookConf: admin capabilities and missing-invalid notebook rejection",
+			{ timeout: 60_000 },
+			async () => {
+				const conf = await waitFor(
+					() => client.getNotebookConf(fixtureABox),
+					(value) => value.documentCapabilities?.indexState === "ready",
+				);
+				expect(conf.box).toBe(fixtureABox);
+				expect(conf.name).toBe(fixtureAName);
+				expect(conf.conf).toEqual(expect.any(Object));
+				expect(conf.documentCapabilities).toMatchObject({
+					structuredPaths: true,
+					literalSlash: true,
+					indexState: "ready",
+				});
+				expect(conf.documentCapabilities?.titleFormats).toEqual(
+					expect.arrayContaining(["plain", "inline-ast"]),
+				);
+				expect(typeof conf.documentCapabilities?.revision).toBe("string");
+				expect(conf.documentCapabilities?.revision).not.toBe("");
+
+				await expectRejects(
+					client.getNotebookConf("99999999999999-zzzzzzz"),
+					SiYuanApiError,
+					{ code: -1 },
+				);
+				await expectRejects(
+					client.getNotebookConf("not-a-notebook-id"),
+					SiYuanApiError,
+					{ code: -1 },
 				);
 			},
 		);

@@ -37,6 +37,9 @@ not race the integration suite's kernel writes.
   500; a new public method must join the pinned list with a signature-checked
   args/path/body/retry entry, and have its route's kernel-side auth posture
   verified — the census pins the client-side surface, not route tokenlessness.
+- **Test ownership.** The census owns route/body/retry pins; per-method unit
+  tests own only client-side transformations and validation; live integration
+  tests own kernel-contract pins.
 - The client is **policy-free**: no version gating, budgets, or scoping — that
   belongs to callers.
 - Every error extends `SiYuanKernelError`. `SiYuanRateLimitError` (429) is a
@@ -46,20 +49,30 @@ not race the integration suite's kernel writes.
   single retry for network/timeout/5xx on reads only (a non-2xx rejection
   envelope keeps its `code`/`msg`/`data` when the error surfaces); writes are
   never retried; hard 30 s timeout per attempt.
-- Content writes always send `dataType: "markdown"` — the kernel endpoints
-  silently no-op (`code: 0`, `data: null`) without it. The sole exception is
-  `transact`: its ops carry no `dataType`, and op `data` is block DOM, never
-  markdown.
+- Block-content writes (`insertBlock`/`appendBlock`/`updateBlock`) always send
+  `dataType: "markdown"` — the kernel endpoints silently no-op (`code: 0`,
+  `data: null`) without it. `deleteBlock`/`moveBlock` carry no content and send
+  no `dataType`. Content-carrying endpoints that take no `dataType` are
+  `createDocWithMarkdown`, `createDocByParent`, and `transact` (its ops are
+  block DOM, never markdown).
 - `transact()` stamps a strictly monotonic `reqId` per process — the kernel
   FIFOs its transaction queue on exactly that field, so a caller-chosen constant
   would reorder the queue.
 - `fullTextSearch()` hardcodes `method: 0`; `method: 2` (SQL search) is
   admin-only and deliberately not exposed — raw SQL goes through `query()` only.
 - **Subject-`id` naming rule.** The _subject_ of an operation is always the
-  method's `id` parameter (as in `removeDocByID(id)`, `renameNotebook(id, …)`);
-  params that scope an operation keep their kernel body field names (as in
-  `createDocWithMarkdown({ notebook, … })`); display-name params stay
+  method's `id` parameter (as in `removeDocByID(id)`, `getNotebookConf(id)` —
+  posted as `notebook` — `renameNotebook(id, …)`); params that scope an
+  operation keep their kernel body field names (as in
+  `createDocWithMarkdown({ notebook, … })` and
+  `createDocByParent({ notebook, parentID, id, title, markdown })`, where `id`
+  is the new document's ID, not an operation subject); display-name params stay
   domain-faithful — a notebook takes `name`, a doc takes `title`.
+- **`createDocByParent` strict wire.** The body is always built from the five
+  required keys; `parentID` is required and nullable (root creation serializes
+  literal `"parentID": null`), and unknown fields are never sent — the kernel's
+  strict decoder rejects them. The write path is never retried. Rejection `data`
+  has no single shape; callers narrow defensively (see `DocumentCreateFailure`).
 - **Encrypted-notebook failure contract.** Every kernel-level rejection across
   the encrypted family (`createEncryptedNotebook`, `unlockAndOpenNotebook`,
   `getEncryptedNotebookStatus`) arrives as an HTTP 200 `code: -1` envelope — a
@@ -70,7 +83,7 @@ not race the integration suite's kernel writes.
 - **Intentionally unexposed endpoints** (revisit only on consumer demand; see
   README "Scope notes" for per-route caveats): `lockNotebook` (alias of
   `closeNotebook`), `unlockNotebook` (subsumed by `unlockAndOpenNotebook`),
-  `getNotebookConf`/`setNotebookConf`,
+  `setNotebookConf`,
   `changeSortNotebook`/`reorderNotebooks`/`setNotebookIcon`/`getNotebookInfo`,
   the remaining `notebook/*` crypto family, `touchEncryptedNotebooks`, the
   `/api/transactions/undo*|redo|clearHistory` family, and the `batch*`

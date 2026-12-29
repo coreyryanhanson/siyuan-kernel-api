@@ -12,6 +12,7 @@ import { client, mockFetch, successEnvelope } from "./helpers.js";
 const PINNED_PUBLIC_METHODS = [
 	"appendBlock",
 	"closeNotebook",
+	"createDocByParent",
 	"createDocWithMarkdown",
 	"createEncryptedNotebook",
 	"createNotebook",
@@ -21,6 +22,7 @@ const PINNED_PUBLIC_METHODS = [
 	"getChildBlocks",
 	"getEncryptedNotebookStatus",
 	"getHPathByID",
+	"getNotebookConf",
 	"getVersion",
 	"insertBlock",
 	"listInvalidBlockRefs",
@@ -79,6 +81,26 @@ const METHODS: {
 		body: { notebook: "x" },
 		fetchesOn500: 1,
 	},
+	createDocByParent: {
+		args: [
+			{
+				notebook: "x",
+				parentID: null,
+				id: "x",
+				title: { format: "plain", text: "x" },
+				markdown: "x",
+			},
+		],
+		path: "/api/filetree/createDocByParent",
+		body: {
+			notebook: "x",
+			parentID: null,
+			id: "x",
+			title: { format: "plain", text: "x" },
+			markdown: "x",
+		},
+		fetchesOn500: 1,
+	},
 	createDocWithMarkdown: {
 		args: [{ notebook: "x", path: "/x", markdown: "x" }],
 		path: "/api/filetree/createDocWithMd",
@@ -131,6 +153,12 @@ const METHODS: {
 		args: ["x"],
 		path: "/api/filetree/getHPathByID",
 		body: { id: "x" },
+		fetchesOn500: 2,
+	},
+	getNotebookConf: {
+		args: ["x"],
+		path: "/api/notebook/getNotebookConf",
+		body: { notebook: "x" },
 		fetchesOn500: 2,
 	},
 	getVersion: {
