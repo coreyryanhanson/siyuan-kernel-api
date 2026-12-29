@@ -37,7 +37,7 @@
 		"fmt:json": "prettier --write \"**/*.{json,jsonc,yml,yaml}\""
 	},
 	"engines": {
-		"node": ">=20"
+		"node": ">=22.22.1"
 	},
 	"author": "Corey Ryan Hanson",
 	"license": "AGPL-3.0-or-later",

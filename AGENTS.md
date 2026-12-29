@@ -3,8 +3,7 @@
 Single-package TypeScript library: a typed, zero-runtime-dependency client for
 the SiYuan kernel HTTP API. No build step — the package ships raw `.ts` sources
 (`main: ./index.ts`), so every file must stay valid both as source and as
-published artifact. Development tooling requires Node >=22.22.1; the published
-library supports Node >=20.
+published artifact.
 
 ## Commands and integration tests
 

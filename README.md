@@ -13,7 +13,7 @@ policy (version gating, result budgets, scoping) to the caller.
 npm install siyuan-kernel-api
 ```
 
-Requires Node >= 20.
+Requires Node 22.22.1 or newer.
 
 ## Usage
 
@@ -201,9 +201,6 @@ The transactions probe (`tests/transactions.probe.si.test.ts`) has its own
 opt-in flag, `SIYUAN_INTEGRATION_PROBE=1`, and must run alone
 (`npx vitest run tests/transactions.probe.si.test.ts`) — its queue measurements
 must not race the integration suite's writes. Unit tests mock `fetch`.
-
-Developing this repo requires Node >=22.22.1 for the tooling; the published
-library supports Node >=20.
 
 Releases: `npm run release:patch|minor|major` (the shared `node-repo-tooling`
 release flow: bumps, promotes `CHANGELOG.md`, tags, publishes, and pushes;

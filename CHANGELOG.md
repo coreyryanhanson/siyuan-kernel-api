@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **Node floor raised to 22.22.1** — Node 20 is past end of life (April 2026),
+  and the dev toolchain requires 22.22.1.
+
 ### Added
 
 - `createDocByParent(params)` — `/api/filetree/createDocByParent`: ID-addressed
