@@ -11,6 +11,8 @@ export {
 	SiYuanTimeoutError,
 } from "./errors.js";
 export type {
+	BlockAttrPatch,
+	BlockAttrs,
 	BlockTransaction,
 	ChildBlock,
 	CreatedDocumentData,

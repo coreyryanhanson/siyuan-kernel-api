@@ -6,6 +6,8 @@ import {
 	SiYuanTimeoutError,
 } from "./errors.js";
 import type {
+	BlockAttrPatch,
+	BlockAttrs,
 	BlockTransaction,
 	ChildBlock,
 	CreatedDocumentData,
@@ -360,6 +362,60 @@ export class SiYuanKernelClient {
 	 */
 	async getHPathByID(id: string): Promise<string> {
 		return this.read<string>("/api/filetree/getHPathByID", { id });
+	}
+
+	/**
+	 * `/api/attr/getBlockAttrs` — reads the block's stored IAL attributes.
+	 * Body is exactly `{ id }`; resolves a non-null `Record<string, string>`
+	 * map. Cache-first: the block IAL cache, falling back to one tree-file
+	 * read on a cache miss. A well-formed id for a missing or not-yet-indexed
+	 * block resolves `{}` in non-reader contexts. The client adds no caching
+	 * or normalization.
+	 *
+	 * A malformed id rejects with `code: -1` (`SiYuanApiError`). Auth-only
+	 * read (works in read-only workspaces); in read-only role contexts the
+	 * route is publish-gated — inaccessible or unknown blocks reject
+	 * `code: -1`, and accessible maps are filtered (drops `memo`, narrows
+	 * `custom-avs`).
+	 */
+	async getBlockAttrs(id: string): Promise<BlockAttrs> {
+		return this.read<BlockAttrs>("/api/attr/getBlockAttrs", { id });
+	}
+
+	/**
+	 * `/api/attr/setBlockAttrs` — merge-patches a block's IAL attributes.
+	 * Body is exactly `{ id, attrs }`; resolves `null`.
+	 *
+	 * Admin+writable: a non-admin role receives HTTP 403
+	 * (`SiYuanAuthError`), and a read-only workspace with an admin token
+	 * returns HTTP 200 `code: -1` with `data: { closeTimeout: 5000 }`
+	 * (`SiYuanApiError`). Writes are never retried.
+	 *
+	 * Merge patch: absent keys are untouched; an empty patch `{}` still
+	 * persists the tree and rebroadcasts the unchanged attributes. `null`
+	 * explicitly removes an attribute; an empty string (and a whitespace-only
+	 * value after trimming) also removes, so prefer `null` for explicit
+	 * removal.
+	 *
+	 * The client performs no attribute-name or value validation; the kernel
+	 * lowercases names before validation (uppercase names are stored
+	 * lowercase; `custom-*` must start lowercase after the prefix), trims and
+	 * normalizes values, and rejects invalid names or values (reserved
+	 * `data-task`, event-handler `on*`, invalid sort-mode values). Some keys
+	 * (`tags`, `icon`, `fold`, document `title`/box-doc attributes) have
+	 * dedicated kernel semantics. Stored values do not round-trip byte-verbatim.
+	 * Every kernel rejection envelope surfaces as
+	 * `SiYuanApiError` with its `code`/`msg`/`data` preserved.
+	 *
+	 * A malformed id or a well-formed id unknown to the block tree rejects
+	 * with `code: -1`. The write persists and refreshes the block IAL cache
+	 * synchronously; the SQL index and ordinary-path reference/AV refreshes
+	 * are asynchronous, while attribute-view block-collection rules can update
+	 * collection state and refresh synchronously before responding. The
+	 * client adds no post-write verification; verify from a fresh read.
+	 */
+	async setBlockAttrs(id: string, attrs: BlockAttrPatch): Promise<null> {
+		return this.write<null>("/api/attr/setBlockAttrs", { id, attrs });
 	}
 
 	/**

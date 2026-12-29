@@ -63,6 +63,8 @@ const children = await client.getChildBlocks("<block-id>");
 | `exportMarkdown(id)`                                                  | `/api/export/exportMdContent`              | Doc as GFM markdown                                                                                                                                                                                                                                                                                                     |
 | `getHPathByID(id)`                                                    | `/api/filetree/getHPathByID`               | Hpath of the containing doc, from the live tree (fresh immediately after rename); the notebook name is not included; `/` for the box-doc virtual doc; unknown/invalid ids are kernel errors                                                                                                                             |
 | `getChildBlocks(id)`                                                  | `/api/block/getChildBlocks`                | Children in document order                                                                                                                                                                                                                                                                                              |
+| `getBlockAttrs(id)`                                                   | `/api/attr/getBlockAttrs`                  | Stored IAL map (`BlockAttrs`; non-null, `{}` for unknown/unindexed ids outside reader contexts); auth-only read, publish-gated and filtered in reader contexts. See `getBlockAttrs()`'s doc comment for the full contract                                                                                               |
+| `setBlockAttrs(id, attrs)`                                            | `/api/attr/setBlockAttrs`                  | Merge patch (`BlockAttrPatch`; `null` or empty/whitespace-only value removes; absent keys untouched; the kernel validates/normalizes names and values; even `{}` persists and rebroadcasts). Admin+writable write, never retried. See `setBlockAttrs()`'s doc comment for the full contract                             |
 | `createDocWithMarkdown({notebook, path, markdown, parentID?, tags?})` | `/api/filetree/createDocWithMd`            | Returns the new doc's ID. Path-addressed alternative to `createDocByParent`; rejection envelopes can carry a structured `data.reason` (`legacyPathUnsupported`, `pathAmbiguous`, or `indexUnavailable`, plus optional `cleanIDs`/`unsupportedIDs`), exposed on `SiYuanApiError.data`                                    |
 | `createDocByParent({notebook, parentID, id, title, markdown})`        | `/api/filetree/createDocByParent`          | ID-addressed creation: `id` is the caller-supplied `YYYYMMDDHHMMSS-xxxxxxx` document ID, `parentID` is required and `null` for notebook root, `title` is `{ format: "plain", text }`. Strict five-key wire, no `dataType`; admin+writable, never retried; rejection `data` varies — see `DocumentCreateFailure`         |
 | `insertBlock({data, nextID?, previousID?, parentID?})`                | `/api/block/insertBlock`                   |                                                                                                                                                                                                                                                                                                                         |
@@ -79,8 +81,9 @@ const children = await client.getChildBlocks("<block-id>");
 All requests are `POST` with JSON bodies. Block-content writes (`insertBlock`,
 `appendBlock`, `updateBlock`) send `dataType: "markdown"` — the kernel silently
 no-ops (`code: 0`, `data: null`) without it. `deleteBlock` and `moveBlock` carry
-no content and send no `dataType`. The content-carrying endpoints that take no
-`dataType` are `createDocWithMarkdown`, `createDocByParent`, and `transact`;
+no content and send no `dataType`; `setBlockAttrs` carries attributes and also
+sends no `dataType`. The content-carrying endpoints that take no `dataType` are
+`createDocWithMarkdown`, `createDocByParent`, and `transact`;
 `createDocByParent`'s strict decoder rejects unknown fields including
 `dataType`, and `transact`'s op `data` is block DOM, never markdown.
 
@@ -160,6 +163,11 @@ Retry policy, built in:
   opt-in via `SIYUAN_INTEGRATION_PROBE=1` against a live kernel — never runs in
   CI).
 
+- **Intentionally unexposed:** `batchGetBlockAttrs` / `batchSetBlockAttrs` —
+  batch reads silently omit inaccessible ids in read-only role contexts (where
+  `getBlockAttrs` rejects) and missing/invalid ids in every context — a
+  different publish contract — while batch writes can partially commit on
+  disk-write failure and skip dynamic-reference refresh.
 - The search method hardcodes `method: 0` (keyword). The route also accepts
   `method: 2` (SQL search), which is an admin-only capability; not exposing it
   keeps raw SQL reachable only through `query()`.

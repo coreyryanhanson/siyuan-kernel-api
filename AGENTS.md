@@ -52,7 +52,8 @@ not race the integration suite's kernel writes.
 - Block-content writes (`insertBlock`/`appendBlock`/`updateBlock`) always send
   `dataType: "markdown"` — the kernel endpoints silently no-op (`code: 0`,
   `data: null`) without it. `deleteBlock`/`moveBlock` carry no content and send
-  no `dataType`. Content-carrying endpoints that take no `dataType` are
+  no `dataType`; `setBlockAttrs` carries attributes and also sends no
+  `dataType`. Content-carrying endpoints that take no `dataType` are
   `createDocWithMarkdown`, `createDocByParent`, and `transact` (its ops are
   block DOM, never markdown).
 - `transact()` stamps a strictly monotonic `reqId` per process — the kernel
@@ -80,10 +81,18 @@ not race the integration suite's kernel writes.
   attempts no code-level discrimination. Transport/5xx failures surface as the
   ordinary `SiYuanNetworkError`/`SiYuanTimeoutError`/`SiYuanApiError` like every
   other method.
+- **Block-attribute methods** (`getBlockAttrs(id)` / `setBlockAttrs(id, attrs)`)
+  post `{ id }` and `{ id, attrs }` under the subject-`id` naming rule and
+  perform no client-side attribute validation or normalization. `getBlockAttrs`
+  is a non-null read; `setBlockAttrs` is an admin+writable write, never retried,
+  and is a merge patch (`null` or empty/whitespace-only removes; even `{}` still
+  persists and rebroadcasts). See both methods' doc comments for kernel
+  behavior.
 - **Intentionally unexposed endpoints** (revisit only on consumer demand; see
-  README "Scope notes" for per-route caveats): `lockNotebook` (alias of
-  `closeNotebook`), `unlockNotebook` (subsumed by `unlockAndOpenNotebook`),
-  `setNotebookConf`,
+  README "Scope notes" for per-route caveats): `batchGetBlockAttrs` /
+  `batchSetBlockAttrs` (different publish/commit contract — see README),
+  `lockNotebook` (alias of `closeNotebook`), `unlockNotebook` (subsumed by
+  `unlockAndOpenNotebook`), `setNotebookConf`,
   `changeSortNotebook`/`reorderNotebooks`/`setNotebookIcon`/`getNotebookInfo`,
   the remaining `notebook/*` crypto family, `touchEncryptedNotebooks`, the
   `/api/transactions/undo*|redo|clearHistory` family, and the `batch*`

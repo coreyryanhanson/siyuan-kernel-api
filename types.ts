@@ -202,6 +202,12 @@ export type DocumentCreateFailure = {
 	completed: string[];
 } & Record<string, unknown>;
 
+/** Stored block IAL attributes returned by getBlockAttrs. */
+export type BlockAttrs = Record<string, string>;
+
+/** Patch accepted by setBlockAttrs; null explicitly removes an attribute. */
+export type BlockAttrPatch = Record<string, string | null>;
+
 /**
  * `data` of the single-op block-write endpoints
  * (insert/append/update/delete) — a narrower echo than `transact()`'s,

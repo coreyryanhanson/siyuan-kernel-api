@@ -23,6 +23,8 @@ describe("SiYuanKernelClient constructor", () => {
 		);
 		expectTypeOf<
 			[
+				ApiTypes.BlockAttrPatch,
+				ApiTypes.BlockAttrs,
 				ApiTypes.BlockTransaction,
 				ApiTypes.ChildBlock,
 				ApiTypes.CreatedDocumentData,

@@ -19,6 +19,7 @@ const PINNED_PUBLIC_METHODS = [
 	"deleteBlock",
 	"exportMarkdown",
 	"fullTextSearch",
+	"getBlockAttrs",
 	"getChildBlocks",
 	"getEncryptedNotebookStatus",
 	"getHPathByID",
@@ -35,6 +36,7 @@ const PINNED_PUBLIC_METHODS = [
 	"removeNotebook",
 	"renameDocByID",
 	"renameNotebook",
+	"setBlockAttrs",
 	"transact",
 	"unlockAndOpenNotebook",
 	"updateBlock",
@@ -137,6 +139,12 @@ const METHODS: {
 		body: { query: "x", paths: ["x"], method: 0 },
 		fetchesOn500: 2,
 	},
+	getBlockAttrs: {
+		args: ["x"],
+		path: "/api/attr/getBlockAttrs",
+		body: { id: "x" },
+		fetchesOn500: 2,
+	},
 	getChildBlocks: {
 		args: ["x"],
 		path: "/api/block/getChildBlocks",
@@ -231,6 +239,12 @@ const METHODS: {
 		args: ["x", "x"],
 		path: "/api/notebook/renameNotebook",
 		body: { notebook: "x", name: "x" },
+		fetchesOn500: 1,
+	},
+	setBlockAttrs: {
+		args: ["x", { "custom-a": "v", removed: null }],
+		path: "/api/attr/setBlockAttrs",
+		body: { id: "x", attrs: { "custom-a": "v", removed: null } },
 		fetchesOn500: 1,
 	},
 	// Wire op shape is verbatim; reqId is client-generated, not a call arg.

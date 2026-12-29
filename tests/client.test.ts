@@ -372,6 +372,11 @@ describe("endpoint surface", () => {
 			"renameDocByID",
 			(c: SiYuanKernelClient) => c.renameDocByID("d1", "New Title"),
 		],
+		[
+			"setBlockAttrs",
+			(c: SiYuanKernelClient) =>
+				c.setBlockAttrs("blk", { "custom-a": "v", removed: null }),
+		],
 	] as const)("%s resolves null data", async (_method, call) => {
 		const { fn } = mockFetch(() => okBody(null));
 		await expect(call(client(fn))).resolves.toBeNull();

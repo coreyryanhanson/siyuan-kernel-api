@@ -796,7 +796,7 @@ describe.skipIf(!CONFIGURED)(
 			// a different error, and a real encrypted-box id would fail later
 			// with a different pin.
 			await expectRejects(
-				client.unlockAndOpenNotebook("20240101000000-zzzzzzz", "x"),
+				client.unlockAndOpenNotebook("99999999999999-zzzzzzz", "x"),
 				SiYuanApiError,
 				{ code: -1 },
 			);
@@ -886,6 +886,91 @@ describe.skipIf(!CONFIGURED)(
 				// The unlock did not disturb the plain fixture: still open.
 				const rows = (await client.listNotebooks()).notebooks;
 				expect(rows.find((nb) => nb.id === fixtureABox)?.closed).toBe(false);
+			},
+		);
+
+		it(
+			"block attributes: normalization, removals, and rejection shapes",
+			{ timeout: 60_000 },
+			async () => {
+				// Dedicated empty fixture doc — indexed before the pins run, and
+				// removed in finally so a failed assertion leaves no stray doc.
+				const docId = await rawCreateDoc(
+					fixtureABox,
+					`/attr-fixture-${ts}`,
+					"",
+				);
+				try {
+					// Block-tree-backed readiness probe: an unindexed doc reads as {},
+					// so wait for the doc's own id in its IAL map.
+					await waitFor(
+						() => client.getBlockAttrs(docId),
+						(attrs) => attrs.id === docId,
+					);
+
+					// Mixed-case name and space-padded value: the kernel lowercases
+					// the name before validation and trims the value.
+					const key = `custom-pikb-${ts}`;
+					await expect(
+						client.setBlockAttrs(docId, {
+							[`Custom-Pikb-${ts}`]: "  v  ",
+						}),
+					).resolves.toBeNull();
+					const afterSet = await client.getBlockAttrs(docId);
+					expect(afterSet[key]).toBe("v");
+
+					// null, empty-string, and whitespace-only removal all delete the
+					// stored attribute.
+					const nullKey = `custom-pikb-null-${ts}`;
+					const emptyKey = `custom-pikb-empty-${ts}`;
+					const wsKey = `custom-pikb-ws-${ts}`;
+					await client.setBlockAttrs(docId, {
+						[nullKey]: "gone",
+						[emptyKey]: "gone",
+						[wsKey]: "gone",
+					});
+					await client.setBlockAttrs(docId, { [nullKey]: null });
+					await client.setBlockAttrs(docId, { [emptyKey]: "" });
+					await client.setBlockAttrs(docId, { [wsKey]: "   " });
+					const afterRemove = await client.getBlockAttrs(docId);
+					expect(afterRemove).not.toHaveProperty(nullKey);
+					expect(afterRemove).not.toHaveProperty(emptyKey);
+					expect(afterRemove).not.toHaveProperty(wsKey);
+					expect(afterRemove[key]).toBe("v");
+
+					// Reserved and event-handler names reject code -1.
+					for (const invalid of [{ "data-task": "x" }, { "on-click": "x" }]) {
+						await expectRejects(
+							client.setBlockAttrs(docId, invalid),
+							SiYuanApiError,
+							{ code: -1 },
+						);
+					}
+
+					// Malformed id rejects code -1; well-formed unknown id reads {}.
+					await expectRejects(
+						client.getBlockAttrs("not-a-node-id"),
+						SiYuanApiError,
+						{ code: -1 },
+					);
+					await expect(
+						client.getBlockAttrs("99999999999999-zzzzzzz"),
+					).resolves.toEqual({});
+
+					// setBlockAttrs rejects code -1 on both malformed and missing ids.
+					await expectRejects(
+						client.setBlockAttrs("not-a-node-id", { [key]: "x" }),
+						SiYuanApiError,
+						{ code: -1 },
+					);
+					await expectRejects(
+						client.setBlockAttrs("99999999999999-zzzzzzz", { [key]: "x" }),
+						SiYuanApiError,
+						{ code: -1 },
+					);
+				} finally {
+					await removeDocQuietly(docId);
+				}
 			},
 		);
 

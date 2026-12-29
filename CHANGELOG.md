@@ -12,6 +12,12 @@
 - `getNotebookConf(id)` — `/api/notebook/getNotebookConf` with typed
   `NotebookConfData` / `DocumentCapabilities` (`documentCapabilities` is
   admin-only).
+- `getBlockAttrs(id)` — `/api/attr/getBlockAttrs`: reads a block's stored IAL
+  attributes as a non-null `BlockAttrs` map (`{}` for unknown/unindexed ids
+  outside reader contexts).
+- `setBlockAttrs(id, attrs)` — `/api/attr/setBlockAttrs`: merge-patch write
+  (`BlockAttrPatch`; `null` or empty/whitespace-only removes, absent keys
+  untouched; never retried).
 
 ## [0.7.0] - 2026-12-27
 
